@@ -25,7 +25,10 @@ across weeks and across goals.
   prerequisites, asks what you already have, finds your gaps and builds a dated roadmap.
 - **Click a term, read it in depth.** After you answer, key terms open a sourced lesson inline.
 - **Interview prep.** Add a job, your resume and who you're meeting. It researches the company and the
-  interviewers' public work, finds your gaps, predicts the questions and coaches your answers. Then
+  interviewers' public work, finds your gaps, predicts the questions (always including the common ones,
+  such as your most challenging project or a time you pushed back) and coaches your answers. Keep the
+  answer you mean to give for each, with notes to reread and a recall review, and have Claude check that
+  your answers agree with each other, your resume and what the role needs. Then
   rehearse it out loud: Claude plans a full mock interview, an AI interviewer runs it by voice on your
   OpenAI key, following up on what you actually say, and Claude writes the debrief.
 - **Honest time.** Only time you are actually using the app counts.
@@ -64,8 +67,8 @@ Sage  > ✓ Right. M3 is fixing; I'll check it again tomorrow. Next: a probe on 
 You need:
 - [Python](https://www.python.org/downloads/) 3.9 or later.
 - A working AI model. **Polymath works best with [Claude Code](https://claude.com/claude-code)**, signed in with an active
-  Claude subscription. Study uses your plan's usage. Ollama, LM Studio and API keys also work, but other models can
-  write wrong answers more often.
+  Claude subscription. Study uses your plan's usage. Ollama, LM Studio, API keys and signing in with your ChatGPT
+  plan also work, but other models can write wrong answers more often.
 
 The installer checks your models first. If none passes, it stops and installs nothing. If one or more pass, it asks
 you to confirm your default.
@@ -176,7 +179,7 @@ access, on your subscription, under a daily cap you set. A block of three takes 
 What is sent to Claude, and how its work is checked, is in
 [docs/DASHBOARD.md](docs/DASHBOARD.md#study-in-the-browser).
 
-Polymath works best with Claude. You can also use a model on your computer or an API key.
+Polymath works best with Claude. You can also use a model on your computer, an API key, or your ChatGPT plan.
 Change it any time on the [AI model](docs/DASHBOARD.md#ai-model) tab.
 
 It signs you in with a private token, on this machine too, because study spends your

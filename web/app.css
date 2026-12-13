@@ -785,3 +785,23 @@ section.card > .learn-row:first-child { margin-top: 0; }
 .mock-line b { margin-right: 4px; }
 .mock-line.is-interviewer { align-self: flex-start; background: var(--surface-2); }
 .mock-line.is-you { align-self: flex-end; background: var(--accent-track); }
+
+/* prepared answers */
+.iv-answer { margin: 4px 0 14px 20px; padding: 12px 14px; border: 1px solid var(--grid); border-radius: 10px; min-width: 0; }
+.iv-answer h4 { margin: 0 0 6px; font-size: 13px; }
+.iv-answer textarea { width: 100%; box-sizing: border-box; line-height: 1.5; }
+.iv-answer-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.iv-answer-text { white-space: pre-wrap; line-height: 1.55; overflow-wrap: anywhere; margin: 6px 0 0; }
+.iv-notes p { margin: 4px 0; line-height: 1.5; overflow-wrap: anywhere; }
+.iv-cues { margin: 6px 0; padding-left: 22px; line-height: 1.5; }
+.iv-add { margin-top: 16px; }
+.iv-add h4 { margin: 0 0 6px; font-size: 13px; }
+.iv-add-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.iv-add-row input { flex: 1 1 260px; min-width: 0; }
+.iv-add-row select { flex: 0 1 180px; }
+.iv-issue-qs { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-top: 4px; }
+.iv-review-q { font-size: 17px; font-weight: 600; line-height: 1.45; margin: 0 0 10px; overflow-wrap: anywhere; }
+.iv-sheet-row { padding: 10px 0; border-bottom: 1px solid var(--grid); }
+.iv-sheet-row:last-child { border-bottom: 0; }
+.iv-sheet-q { font-size: 14px; font-weight: 600; text-align: left; }
+.iv-todo { padding: 4px 0; }

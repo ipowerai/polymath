@@ -3724,6 +3724,7 @@
   }
   function placeText(s) {
     if (s.kind === 'subscription') return `Uses your Claude ${s.plan ? `${s.plan} plan` : 'subscription'} through Claude Code. Your questions and answers go to Anthropic.`;
+    if (s.kind === 'oauth') return 'Uses your ChatGPT plan. Your questions, answers and any interview material go to OpenAI, paid from your plan’s allowance for apps.';
     if (s.place === 'device') return 'Runs on this computer. What you study stays here.';
     if (s.place === 'network') return 'Runs on another computer on your network. What you study goes there.';
     return `Your questions, answers and any interview material go to ${s.label}, billed to your key.`;
@@ -3791,6 +3792,31 @@
     return [bestWithClaude(), h('div', {class: 'study-actions', style: {marginBottom: '12px'}}, h('span', {class: 'small muted'}, 'Free and private: the model runs on your own computer.'),
       h('button', {class: 'btn btn-small', type: 'button', disabled: models.scanning, onclick: () => scanLocal(true)}, models.scanning ? 'Looking…' : 'Look again')),
     models.scan ? rows.map(localServerRow) : h('p', {class: 'loading'}, 'Looking for models on this computer…'), otherServerRow(v)];
+  }
+  function chatgptTab(v) {
+    const p = v.providers.find((x) => x.id === 'chatgpt') || {};
+    const s = models.status || v.status || {};
+    const problem = p.problem ? h('div', {class: 'callout is-warning', style: {marginTop: '10px'}}, icon('alert', 'is-warning'), h('div', {class: 'small'}, p.problem)) : null;
+    if (!p.signed_in) {
+      const start = () => act('api/models/chatgpt/start', {}, {key: 'cg-start', done: (out) => { if (out && out.url) location.href = out.url; }});
+      return [bestWithClaude(), h('p', {style: {marginBottom: '8px'}}, 'Use the AI allowance in your ChatGPT plan instead of an API key. Questions are paid from your plan’s allowance for apps, so there’s no API bill.'),
+        h('ul', {class: 'plain-list small muted'},
+          h('li', null, 'Do this on the computer Polymath runs on: ChatGPT sends you back to 127.0.0.1.'),
+          h('li', null, 'You choose how much of your plan apps may use, at chatgpt.com/settings/usage.'),
+          h('li', null, 'Lookups on the web (company and goal research) still need Claude Code.')),
+        problem,
+        h('div', {class: 'form-actions'}, h('button', {class: 'btn btn-primary', type: 'button', disabled: busy('cg-start') || v.locked, onclick: start}, 'Continue with ChatGPT'))];
+    }
+    const names = models.lists.chatgpt || [];
+    const out = () => { if (window.confirm('Sign Polymath out of ChatGPT?')) act('api/models/chatgpt/signout', {}, {key: 'cg-out', done: (o) => { if (o && o.providers) { models.view = o; models.status = o.status; delete models.lists.chatgpt; } redraw(); }}); };
+    return [h('p', null, 'Signed in to ChatGPT', p.email ? [' as ', h('b', null, p.email)] : null, '.', s.provider === 'chatgpt' ? ' Your plan is writing your questions.' : ''),
+      problem,
+      h('div', {class: 'study-actions', style: {marginTop: '8px'}},
+        h('button', {class: 'btn', type: 'button', disabled: !!models.listing, onclick: () => listModels('chatgpt', '')}, models.listing === 'chatgpt' ? 'Loading…' : names.length ? 'Reload the models' : 'Load the models on my plan'),
+        h('a', {class: 'btn', href: p.usage_page || 'https://chatgpt.com/settings/usage', target: '_blank', rel: 'noopener noreferrer'}, 'Manage usage ', icon('out')),
+        h('button', {class: 'btn', type: 'button', disabled: busy('cg-out') || s.provider === 'chatgpt', title: s.provider === 'chatgpt' ? 'Switch to another model first' : null, onclick: out}, 'Sign out')),
+      names.length ? h('div', {style: {marginTop: '12px'}}, modelPicker('chatgpt', names, '')) : null,
+      modelError('chatgpt'), workingNote('chatgpt')];
   }
   function keyTab(v) {
     const rows = v.providers.filter((p) => p.kind === 'key');
@@ -4085,21 +4111,27 @@
     if (offersLocal() && !models.scan && !models.scanning) scanLocal();
     const v = models.view;
     const s = models.status || v.status;
-    const fromKind = {key: 'key', subscription: 'claude', local: 'local'}[s.kind] || 'claude';
-    const offered = [['claude', 'Claude subscription'], ['key', 'API key'], ['local', 'On this computer']]
-      .filter(([id]) => id === 'claude' || v.providers.some((p) => p.kind === id));
+    const fromKind = {key: 'key', subscription: 'claude', local: 'local', oauth: 'chatgpt'}[s.kind] || 'claude';
+    const offered = [['claude', 'Claude subscription'], ['chatgpt', 'ChatGPT plan'], ['key', 'API key'], ['local', 'On this computer']]
+      .filter(([id]) => id === 'claude' || v.providers.some((p) => p.kind === (id === 'chatgpt' ? 'oauth' : id)));
     if (v.benchmark) offered.push(['benchmark', 'Benchmark']);
+    offered.push(['voice', 'Voice interviews']);
     const has = (id) => offered.some(([one]) => one === id);
     const tab = has(route.tab) ? route.tab : has(fromKind) ? fromKind : 'claude';
     const tabs = offered.length < 2 ? null : h('nav', {class: 'tabs', 'aria-label': 'Kinds of model'}, offered.map(([id, label]) =>
       h('a', {href: link('models', id), 'aria-current': id === tab ? 'page' : null}, label)));
+    if (tab === 'voice') {
+      return h('div', {class: 'stack'}, pageHead('AI model', 'The voice that plays the interviewer in mock interviews. It runs on OpenAI’s realtime voice models, on your own API key.'),
+        card({body: [tabs, h('p', {class: 'small muted', style: {marginTop: '12px'}}, 'Signing in with ChatGPT can’t be used here: ChatGPT plans don’t cover realtime voice, so mock interviews need an OpenAI API key.')]}),
+        voiceCard());
+    }
     if (tab === 'benchmark') {
       return h('div', {class: 'stack'}, pageHead('AI model', 'Find out whether a model is safe to learn from, before you trust its questions.'),
         h('div', {class: 'bench-tabs'}, tabs), ...benchmarkPage(v, route));
     }
     return h('div', {class: 'stack'}, pageHead('AI model', 'Choose what writes your questions. You can change it any time, and your progress stays.'),
       currentModelCard(v), v.locked ? card({body: empty('The model is fixed for this run.', 'This dashboard was started with --tutor or in demo mode.')})
-        : card({title: 'Choose a model', body: [tabs, tab === 'key' ? keyTab(v) : tab === 'claude' ? claudeTab(v) : localTab(v)]}));
+        : card({title: 'Choose a model', body: [tabs, tab === 'key' ? keyTab(v) : tab === 'claude' ? claudeTab(v) : tab === 'chatgpt' ? chatgptTab(v) : localTab(v)]}));
   }
 
   // --- goals: say what you want, and get a plan -------------------------------------------------
@@ -4110,7 +4142,8 @@
   const BUSY_HINT = {thinking: ['Usually under 30 seconds.', 20], researching: ['Reading the official sources. Usually 1 to 4 minutes.', 90],
     planning: ['Usually about a minute.', 40]};
   const goalWorking = (g) => !!(g && (g.busy || ((g.plan || {}).milestones || []).some((m) => m.building)
-    || ((g.prep || {}).questions || []).some((q) => q.checking) || (g.mocks || []).some((m) => m.status === 'planning' || m.status === 'evaluating')));
+    || ((g.prep || {}).questions || []).some((q) => q.checking || (q.answer && q.answer.pending)) || (g.consistency && g.consistency.pending)
+    || (g.mocks || []).some((m) => m.status === 'planning' || m.status === 'evaluating')));
   const onGoal = (id) => !!(app.route && app.route.name === 'goals' && app.route.id === id);
   async function loadGoal(id) {
     if (goalUI.loading) return;
@@ -4372,7 +4405,7 @@
   // --- interview prep: a job, your resume and who will interview you --------------------------------
   const IV_CATEGORY = {resume: 'Your resume', role: 'The role', technical: 'Technical', design: 'Design', behavioral: 'Behavioral',
     leadership: 'Leadership', company: 'The company', interviewer: 'Interviewer'};
-  const ivUI = {tab: {}, filter: {}, open: {}, follow: {}, defaults: null, uploading: null};
+  const ivUI = {tab: {}, filter: {}, open: {}, follow: {}, edit: {}, review: {}, adding: {}, defaults: null, uploading: null};
   const blankPerson = () => ({name: '', title: '', url: '', round: '', notes: ''});
   const blankInterview = () => ({company: '', role: '', level: '', location: '', job_url: '', company_url: '', round: '', interview_date: '',
     notes: '', description: '', resume: '', interviewers: [blankPerson()]});
@@ -4489,8 +4522,12 @@
       (q.your_material || []).length ? [h('h4', null, 'From your resume'), bullets(q.your_material)] : null,
       q.watch_out ? h('p', {class: 'small'}, h('b', null, 'Watch out: '), q.watch_out) : null,
       (q.follow_ups || []).length ? [h('h4', null, 'Likely follow-ups'), bullets(q.follow_ups)] : null]) : null;
+    const reuse = last && !last.followup ? h('div', {class: 'form-actions'},
+      h('button', {class: 'btn btn-small', type: 'button', onclick: () => ivUseAsAnswer(g, q, last.answer)}, 'Make what I said my answer'),
+      last.stronger_answer ? h('button', {class: 'btn btn-small', type: 'button', onclick: () => ivUseAsAnswer(g, q, last.stronger_answer)}, 'Start my answer from the stronger version') : null) : null;
     return h('div', {class: 'iv-practice'},
-      last ? ivFeedback(g, q, last) : null,
+      h('h4', null, 'Practise saying it'),
+      last ? ivFeedback(g, q, last) : null, reuse,
       last && last.follow_up && !following ? h('div', {class: 'callout', style: {marginTop: '10px'}}, icon('dot'), h('div', null, h('b', null, 'They’d probably ask next: '), last.follow_up,
         h('div', {class: 'form-actions'}, h('button', {class: 'btn btn-small', type: 'button', onclick: () => { ivUI.follow[key] = true; render(); }}, 'Answer this follow-up')))) : null,
       following ? h('p', {style: {marginTop: '10px'}}, h('b', null, 'Follow-up: '), last.follow_up) : null,
@@ -4509,20 +4546,26 @@
         h('span', {class: `gap-dot ${{high: 'is-critical', medium: 'is-warning', low: 'is-good'}[q.likelihood]}`, title: `${q.likelihood} likelihood`}),
         h('span', {class: 'iv-q-text'}, q.question,
           h('span', {class: 'iv-q-tags'}, h('span', {class: 'tag'}, {high: 'Very likely', medium: 'Likely', low: 'Possible'}[q.likelihood]), h('span', {class: 'tag'}, IV_CATEGORY[q.category] || q.category), q.interviewer ? h('span', {class: 'tag'}, q.interviewer) : null,
+            q.common ? h('span', {class: 'tag'}, 'Common') : null, q.own ? h('span', {class: 'tag'}, 'Added by you') : null,
+            q.answer ? h('span', {class: 'tag status-next'}, 'Answer prepared') : null,
             state ? h('span', {class: `tag ${state[1]}`}, state[0]) : null))),
-      open ? [q.why ? h('p', {class: 'small muted iv-why'}, h('b', null, 'Why it may come up: '), q.why) : null, ivPractice(g, q)] : null);
+      open ? [q.why ? h('p', {class: 'small muted iv-why'}, h('b', null, 'Why it may come up: '), q.why) : null, ivAnswerBox(g, q), ivPractice(g, q),
+        q.own ? h('div', {class: 'form-actions iv-practice'}, h('button', {class: 'btn btn-small', type: 'button', disabled: busy(`iv-rm:${q.id}`),
+          onclick: () => { if (window.confirm('Remove this question and your answer to it?')) goalAct(g, 'remove-question', {qid: q.id}, `iv-rm:${q.id}`); }}, 'Remove this question')) : null] : null);
   }
   function ivQuestions(g) {
     const all = (g.prep || {}).questions || [];
     if (!all.length) return card({body: empty('No questions yet.', g.busy ? 'They appear here once the research is done.' : 'Something stopped before they were written.')});
     const filter = ivUI.filter[g.id] || 'all';
     const cats = [...new Set(all.map((q) => q.category))];
-    const shown = all.filter((q) => (filter === 'all' ? true : filter === 'todo' ? q.status !== 'ready' : q.category === filter));
+    const shown = all.filter((q) => (filter === 'all' ? true : filter === 'todo' ? q.status !== 'ready' : filter === 'noanswer' ? !q.answer
+      : filter === 'common' ? q.common || q.own : q.category === filter));
     const chip = (id, label) => h('button', {class: 'chip', type: 'button', 'aria-pressed': String(filter === id), onclick: () => { ivUI.filter[g.id] = id; render(); }}, label);
     return card({title: 'Likely questions', sub: 'Predictions from the job, your resume and the research, most likely first. Answer first, then see the feedback.',
       actions: g.next ? [h('button', {class: 'btn btn-primary btn-small', type: 'button', onclick: () => { ivUI.filter[g.id] = 'all'; ivUI.open[g.id] = g.next.id; render(); requestAnimationFrame(() => view.querySelector(`[data-focus="ivq-open:${g.next.id}"]`)?.scrollIntoView({block: 'center'})); }}, 'Practice the next one')] : null,
-      body: [h('div', {class: 'prompts'}, chip('all', `All ${all.length}`), chip('todo', `Not ready ${all.filter((q) => q.status !== 'ready').length}`), cats.map((c) => chip(c, IV_CATEGORY[c] || c))),
-        h('ul', {class: 'iv-list'}, shown.map((q) => ivQuestion(g, q)))]});
+      body: [h('div', {class: 'prompts'}, chip('all', `All ${all.length}`), chip('todo', `Not ready ${all.filter((q) => q.status !== 'ready').length}`),
+        chip('noanswer', `No answer yet ${all.filter((q) => !q.answer).length}`), chip('common', 'Common'), cats.map((c) => chip(c, IV_CATEGORY[c] || c))),
+        h('ul', {class: 'iv-list'}, shown.map((q) => ivQuestion(g, q))), ivAddQuestion(g)]});
   }
   function ivFit(g) {
     const p = g.prep;
@@ -4589,6 +4632,141 @@
       if (window.confirm('Remove this interview from your goals?')) goalAct(g, 'archive').then((o) => { if (o) location.hash = '#/goals'; });
     }}, 'Remove this interview'))];
   }
+  // --- your prepared answers: notes to reread, recall review, and a check that they agree ----------------------
+  const ISSUE_KIND = {contradiction: 'Contradicts another answer', resume: 'Doesn’t match your resume', role: 'Pulls against the role',
+    interviewer: 'May land badly with an interviewer', unsupported: 'Hard to back up', story: 'How you use your stories', tone: 'A pattern across answers'};
+  const SEV_DOT = {high: 'is-critical', medium: 'is-warning', low: 'is-good'};
+  const myKey = (g, q) => `iv-my:${g.id}:${q.id}`;
+  function ivOpenQuestion(g, qid) {
+    ivUI.tab[g.id] = 'questions'; ivUI.filter[g.id] = 'all'; ivUI.open[g.id] = qid; render();
+    requestAnimationFrame(() => view.querySelector(`[data-focus="ivq-open:${qid}"]`)?.scrollIntoView({block: 'center'}));
+  }
+  function ivUseAsAnswer(g, q, text) {
+    const key = myKey(g, q);
+    app.drafts[key] = text || '';
+    ivUI.edit[key] = true;
+    render();
+    requestAnimationFrame(() => { const el = view.querySelector(`[data-focus="${key}"]`); if (el) { el.scrollIntoView({block: 'center'}); el.focus(); } });
+  }
+  function ivNotes(qid, n, full) {
+    return h('div', {class: 'iv-notes'}, n.opener ? h('p', null, h('b', null, 'Open with: '), n.opener) : null,
+      n.cues.length ? h('ol', {class: 'iv-cues'}, n.cues.map((c) => h('li', null, c))) : null,
+      n.story ? h('p', {class: 'small muted'}, h('b', null, 'Story: '), n.story) : null,
+      full && n.shape ? h('p', {class: 'small muted'}, n.shape) : null,
+      full && n.claims.length ? folded(`iv-claims:${qid}`, `Facts this answer claims (${n.claims.length})`, bullets(n.claims)) : null);
+  }
+  function ivAnswerBox(g, q) {
+    const key = myKey(g, q);
+    const a = q.answer;
+    const can = canStudy();
+    if (a && !ivUI.edit[key]) {
+      return h('div', {class: 'iv-answer'}, h('div', {class: 'iv-answer-head'}, h('h4', null, 'Your prepared answer'),
+        h('button', {class: 'btn btn-small', type: 'button', disabled: !can, onclick: () => ivUseAsAnswer(g, q, a.text)}, 'Edit')),
+      a.pending ? h('div', {class: 'qwriting'}, h('span', {class: 'spinner', 'aria-hidden': 'true'}), 'Writing your notes. Usually under a minute.') : null,
+      a.notes_error ? h('p', {class: 'small', style: {color: 'var(--critical-ink)'}}, a.notes_error) : null,
+      a.notes ? ivNotes(q.id, a.notes, true) : null,
+      folded(`iv-full:${q.id}`, 'The whole answer', h('p', {class: 'iv-answer-text'}, a.text)));
+    }
+    const input = h('textarea', {class: 'input', rows: 8, 'data-focus': key, disabled: !can, 'aria-label': 'Your prepared answer',
+      placeholder: 'The answer you plan to give, as you’d say it: your real example, what you did yourself, and the result.'});
+    input.value = app.drafts[key] ?? (a ? a.text : '');
+    input.addEventListener('input', () => { app.drafts[key] = input.value; });
+    const save = () => {
+      const text = input.value.trim();
+      if (text.length < 40) { toast('Write the answer out as you’d say it: a few sentences at least.', true); return; }
+      goalAct(g, 'answer', {qid: q.id, text}, `iv-my:${q.id}`).then((out) => { if (out) { delete app.drafts[key]; delete ivUI.edit[key]; redraw(); } });
+    };
+    const drop = () => {
+      if (!window.confirm('Remove your prepared answer to this question?')) return;
+      goalAct(g, 'answer', {qid: q.id, text: ''}, `iv-my:${q.id}`).then((out) => { if (out) { delete app.drafts[key]; delete ivUI.edit[key]; redraw(); } });
+    };
+    return h('div', {class: 'iv-answer'}, h('h4', null, a ? 'Edit your prepared answer' : 'Your prepared answer'),
+      a ? null : h('p', {class: 'small muted'}, 'Write what you plan to say. Polymath turns it into notes to reread, and checks it against your other answers, your resume and the job.'),
+      input, h('div', {class: 'form-actions'}, h('button', {class: 'btn btn-primary btn-small', type: 'button', disabled: !can || busy(`iv-my:${q.id}`), onclick: save}, 'Save my answer'),
+        a ? h('button', {class: 'btn btn-small', type: 'button', onclick: () => { delete app.drafts[key]; delete ivUI.edit[key]; render(); }}, 'Cancel') : null,
+        a ? h('button', {class: 'btn btn-small', type: 'button', disabled: !can, onclick: drop}, 'Remove') : null));
+  }
+  function ivAddQuestion(g) {
+    const d = ivUI.adding[g.id] || (ivUI.adding[g.id] = {question: '', category: 'behavioral'});
+    const text = h('input', {class: 'input', type: 'text', 'aria-label': 'Your own question', placeholder: 'A question you expect, in your words', maxlength: 600,
+      oninput: (e) => { d.question = e.target.value; }});
+    text.value = d.question;
+    const cat = h('select', {class: 'input', 'aria-label': 'Kind of question', onchange: (e) => { d.category = e.target.value; }},
+      Object.entries(IV_CATEGORY).map(([k, v]) => h('option', {value: k, selected: d.category === k}, v)));
+    const add = () => {
+      if (d.question.trim().length < 8) { toast('Write the question out in full.', true); return; }
+      goalAct(g, 'add-question', {question: d.question.trim(), category: d.category}, 'iv-add').then((out) => { if (out) { delete ivUI.adding[g.id]; redraw(); } });
+    };
+    return h('div', {class: 'iv-add'}, h('h4', null, 'Add a question you expect'), h('div', {class: 'iv-add-row'}, text, cat,
+      h('button', {class: 'btn btn-small', type: 'button', disabled: !canStudy() || busy('iv-add'), onclick: add}, 'Add')));
+  }
+  function ivReview(g, byId) {
+    const r = ivUI.review[g.id];
+    const close = () => { delete ivUI.review[g.id]; render(); };
+    if (r.at >= r.queue.length) {
+      return card({title: 'Review done', body: [h('p', null, `You went through ${plural(r.seen, 'answer')}${r.shaky ? `, ${r.shaky} of them shaky. Those come back soon.` : '.'}`),
+        h('div', {class: 'form-actions'}, h('button', {class: 'btn btn-primary btn-small', type: 'button', onclick: close}, 'Close'))]});
+    }
+    const q = byId[r.queue[r.at]];
+    if (!q || !q.answer) { r.at += 1; return ivReview(g, byId); }
+    const mark = (ok) => goalAct(g, 'recall', {qid: q.id, ok}, 'iv-recall').then((out) => {
+      if (!out) return;
+      r.seen += r.requeued.has(q.id) ? 0 : 1;
+      if (!ok) { r.shaky += r.requeued.has(q.id) ? 0 : 1; if (!r.requeued.has(q.id)) { r.requeued.add(q.id); r.queue.push(q.id); } }
+      r.at += 1; r.shown = false; redraw();
+    });
+    return card({title: `Review · ${r.at + 1} of ${r.queue.length}`, sub: 'Say your answer out loud first. Then look at your notes and be honest about how close you were.',
+      actions: [h('button', {class: 'btn btn-small', type: 'button', onclick: close}, 'Stop')],
+      body: [h('p', {class: 'iv-review-q'}, q.question),
+        !r.shown ? h('div', {class: 'form-actions'}, h('button', {class: 'btn btn-primary', type: 'button', onclick: () => { r.shown = true; render(); }}, 'Show my notes'))
+          : [q.answer.notes ? ivNotes(q.id, q.answer.notes, false) : null, folded(`iv-rv-full:${q.id}`, 'The whole answer', h('p', {class: 'iv-answer-text'}, q.answer.text)),
+            h('div', {class: 'form-actions'}, h('button', {class: 'btn btn-primary btn-small', type: 'button', disabled: busy('iv-recall'), onclick: () => mark(true)}, 'I had it'),
+              h('button', {class: 'btn btn-small', type: 'button', disabled: busy('iv-recall'), onclick: () => mark(false)}, 'Shaky'))]]});
+  }
+  function ivAnswers(g) {
+    if (!g.prep) return card({body: empty('Not ready yet.', 'Your answers start once the likely questions are written.')});
+    const b = g.bank || {};
+    const all = g.prep.questions;
+    const byId = Object.fromEntries(all.map((q) => [q.id, q]));
+    const qLink = (id) => (id === 'mock' ? h('span', {class: 'tag'}, 'Said in a mock interview')
+      : byId[id] ? h('button', {class: 'link-btn', type: 'button', onclick: () => ivOpenQuestion(g, id)}, byId[id].question) : null);
+    const c = g.consistency;
+    const checkBtn = h('button', {class: 'btn btn-primary btn-small', type: 'button', disabled: !canStudy() || !b.answered || !!(c && c.pending) || busy('iv-check'),
+      onclick: () => goalAct(g, 'check-answers', {}, 'iv-check')}, c && c.checked ? 'Check again' : 'Check my answers');
+    const check = card({title: 'Do your answers agree?', sub: 'Compares your answers with each other, your resume, the job, what each interviewer cares about, and what you said in mock interviews.',
+      actions: [checkBtn], body: [
+        c && c.pending ? h('div', {class: 'qwriting'}, h('span', {class: 'spinner', 'aria-hidden': 'true'}), 'Checking your answers. Usually 1 to 3 minutes.') : null,
+        c && c.error ? h('p', {class: 'small', style: {color: 'var(--critical-ink)'}}, c.error) : null,
+        c && c.stale ? h('div', {class: 'callout'}, icon('alert', 'is-warning'), h('div', {class: 'small'}, 'You’ve changed answers since this check. Run it again.')) : null,
+        c && c.checked ? [h('p', null, c.summary), c.balance ? h('p', {class: 'small'}, h('b', null, 'Technical and business balance: '), c.balance) : null,
+          c.issues.length ? h('ul', {class: 'road'}, c.issues.map((i) => h('li', {class: 'road-item'}, h('span', {class: `gap-dot ${SEV_DOT[i.severity]}`, title: `${i.severity} priority`}),
+            h('div', {class: 'road-main'}, h('b', null, ISSUE_KIND[i.kind] || i.kind), h('div', {class: 'small'}, i.detail),
+              i.fix ? h('div', {class: 'small muted'}, h('b', null, 'Fix: '), i.fix) : null,
+              i.question_ids.length ? h('div', {class: 'iv-issue-qs'}, i.question_ids.map(qLink)) : null))))
+            : h('p', {class: 'small'}, 'No conflicts found.'),
+          c.holds_up.length ? [h('h4', {class: 'iv-h'}, 'What holds together'), bullets(c.holds_up)] : null,
+          h('p', {class: 'small muted'}, `Checked ${fmtDay(new Date(c.checked))}.`)]
+          : !c || !c.pending ? h('p', {class: 'small muted'}, b.answered ? 'Not checked yet. Run it once you’ve written a few answers, and again after you change one.' : 'Write at least one answer first.') : null]});
+    const loose = (b.placeholders || []).length || (b.overused || []).length ? card({title: 'Loose ends', body: [
+      ...(b.placeholders || []).map((x) => h('div', {class: 'callout'}, icon('alert', 'is-warning'), h('div', {class: 'small'}, 'A figure is still left to fill in (', x.found.join(', '), '): ', qLink(x.id)))),
+      ...(b.overused || []).map((x) => h('div', {class: 'callout'}, icon('alert', 'is-warning'), h('div', {class: 'small'}, h('b', null, `“${x.story}” carries ${x.ids.length} answers. `),
+        'An interviewer who hears it twice will wonder what else you’ve done. Use another example for some of: ', h('div', {class: 'iv-issue-qs'}, x.ids.map(qLink)))))]}) : null;
+    const due = (b.due || []).filter((id) => byId[id]);
+    const review = ivUI.review[g.id] ? ivReview(g, byId) : card({title: 'Review', sub: 'Recall each answer before you look. Answers you know come back less often, shaky ones come back soon, and every answer comes up again the day before the interview.',
+      body: due.length ? h('div', {class: 'form-actions'}, h('button', {class: 'btn btn-primary', type: 'button',
+        onclick: () => { ivUI.review[g.id] = {queue: due.slice(), at: 0, shown: false, seen: 0, shaky: 0, requeued: new Set()}; render(); }}, `Review ${plural(due.length, 'answer')}`))
+        : h('p', {class: 'small muted'}, b.answered ? 'Nothing due right now.' : 'Write some answers first, under Likely questions.')});
+    const missing = b.missing || [];
+    const todo = missing.length ? card({title: `Not prepared yet (${missing.length})`, sub: 'Common questions, ones you added, and the most likely ones, with no answer yet',
+      body: h('ul', {class: 'plain-list'}, missing.map((m) => h('li', {class: 'iv-todo'}, m.common ? h('span', {class: 'tag'}, 'Common') : null, ' ',
+        h('button', {class: 'link-btn', type: 'button', onclick: () => { const q = byId[m.id]; if (q) { ivOpenQuestion(g, m.id); ivUseAsAnswer(g, q, ''); } }}, m.question))))}) : null;
+    const mine = all.filter((q) => q.answer);
+    const sheet = mine.length ? card({title: 'Your notes to reread', sub: 'The opening line and cues for each answer, in one place',
+      body: mine.map((q) => h('div', {class: 'iv-sheet-row'}, h('button', {class: 'link-btn iv-sheet-q', type: 'button', onclick: () => ivOpenQuestion(g, q.id)}, q.question),
+        q.answer.notes ? ivNotes(q.id, q.answer.notes, false) : h('p', {class: 'small muted'}, q.answer.pending ? 'Writing the notes…' : 'No notes yet.'),
+        folded(`iv-sh-full:${q.id}`, 'The whole answer', h('p', {class: 'iv-answer-text'}, q.answer.text))))}) : null;
+    return [review, check, loose, todo, sheet];
+  }
   function pageInterview(g) {
     pollGoal();
     const tab = ivUI.tab[g.id] || (g.prep ? 'questions' : 'company');
@@ -4609,8 +4787,9 @@
       miniStat('Questions ready', `${g.done_count}/${total}`, 'scored 4 or more'), miniStat('Interview', when.split(' · ')[0], when.split(' · ')[1] || ''),
       miniStat('Interviewers', String((g.job.interviewers || []).length), 'researched where confirmed')),
     h('div', {style: {marginTop: '12px'}}, goalProgress(g))]}) : null;
-    const tabs = [['questions', `Likely questions${total ? ` (${total})` : ''}`], ['mock', 'Mock interview'], ['fit', 'Your fit'], ['company', 'Company'], ['people', 'Interviewers'], ['ask', 'Questions to ask'], ['details', 'Job details']];
-    const body = {questions: ivQuestions, mock: ivMocks, fit: ivFit, company: ivCompany, people: ivPeople, ask: ivAsk, details: ivDetails}[tab](g);
+    const answered = (g.bank || {}).answered || 0;
+    const tabs = [['questions', `Likely questions${total ? ` (${total})` : ''}`], ['answers', `My answers${answered ? ` (${answered})` : ''}`], ['mock', 'Mock interview'], ['fit', 'Your fit'], ['company', 'Company'], ['people', 'Interviewers'], ['ask', 'Questions to ask'], ['details', 'Job details']];
+    const body = {questions: ivQuestions, answers: ivAnswers, mock: ivMocks, fit: ivFit, company: ivCompany, people: ivPeople, ask: ivAsk, details: ivDetails}[tab](g);
     return h('div', {class: 'stack'}, pageHead(g.title, null, null, [h('a', {href: '#/goals'}, 'Goals')]), steps, status, summary,
       h('div', {class: 'prompts iv-tabs', role: 'group', 'aria-label': 'Sections'}, tabs.map(([id, label]) => h('button', {class: 'chip', type: 'button', 'aria-pressed': String(tab === id),
         'data-focus': `ivtab:${id}`, onclick: () => { ivUI.tab[g.id] = id; render(); }}, label))), body);
@@ -4663,7 +4842,8 @@
     cap.addEventListener('input', () => { pick.cap_usd = Number(cap.value); });
     const label = (text, el, hint) => h('label', {class: 'iv-field'}, h('span', {class: 'stat-label'}, text), el, hint ? h('span', {class: 'small muted'}, hint) : null);
     return card({title: 'Voice settings', sub: 'The interviewer speaks through OpenAI’s realtime voice model, on your own API key. The key stays on this computer: this page never sees it.',
-      body: [h('div', {class: 'iv-grid'}, label('OpenAI API key', key, 'From platform.openai.com → API keys.'),
+      body: [h('div', {class: 'iv-grid'}, label('OpenAI API key', key, models ? 'From platform.openai.com → API keys.'
+          : 'From platform.openai.com → API keys. Once it’s saved, you choose the realtime voice model here.'),
         models ? label('Voice model', models, 'The mini model costs about a third as much. The spend so far shows during the call.') : null,
         label('Voice', voices), label('Stop at this much per interview (USD)', cap, 'The interviewer wraps up when the estimate reaches it.')),
         h('div', {class: 'form-actions'}, h('button', {class: 'btn btn-primary btn-small', type: 'button', disabled: busy('voice'),
@@ -4865,6 +5045,7 @@
     (m.notes || []).forEach((n) => { (notes[n.question_id] = notes[n.question_id] || []).push(n); });
     return h('div', {class: 'iv-feedback'}, h('div', {class: 'iv-score-row'}, h('span', {class: `iv-score ${IV_SCORE(r.score)}`}, `${r.score}/5`), h('b', null, MOCK_SIGNAL[r.signal] || r.signal), ' ', r.verdict),
       r.balance ? h('p', {class: 'small'}, h('b', null, 'How you came across: '), r.balance) : null,
+      (r.conflicts || []).length ? h('div', {class: 'lesson-box is-warn'}, h('h4', null, 'Didn’t match your prepared answers or resume'), bullets(r.conflicts)) : null,
       r.strengths.length ? [h('h4', null, 'What worked'), bullets(r.strengths)] : null,
       r.improve.length ? [h('h4', null, 'What to improve'), bullets(r.improve)] : null,
       r.next_steps.length ? [h('h4', null, 'Practise next'), bullets(r.next_steps)] : null,

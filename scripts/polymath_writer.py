@@ -214,7 +214,8 @@ INTERVIEW_PREP_SCHEMA = _obj({
     "questions": {"type": "array", "items": _obj({
         "category": {"type": "string", "enum": ["resume", "role", "technical", "design", "behavioral", "leadership", "company", "interviewer"]},
         "question": {"type": "string"}, "likelihood": {"type": "string", "enum": ["high", "medium", "low"]}, "why": {"type": "string"},
-        "interviewer": {"type": "string"}, "covers": _TEXTS, "your_material": _TEXTS, "watch_out": {"type": "string"}, "follow_ups": _TEXTS})},
+        "interviewer": {"type": "string"}, "covers": _TEXTS, "your_material": _TEXTS, "watch_out": {"type": "string"}, "follow_ups": _TEXTS,
+        "common": {"type": "string"}})},
     "ask_them": {"type": "array", "items": _obj({"question": {"type": "string"}, "why": {"type": "string"}, "for": {"type": "string"}})},
 })
 INTERVIEW_FEEDBACK_SCHEMA = _obj({
@@ -240,7 +241,16 @@ MOCK_REPORT_SCHEMA = _obj({
     "questions": {"type": "array", "items": _obj({"question": {"type": "string"}, "score": {"type": "integer"},
                                                   "what_worked": {"type": "string"}, "missing": {"type": "string"},
                                                   "stronger_answer": {"type": "string"}, "practice_next": {"type": "string"}})},
-    "next_steps": _TEXTS,
+    "next_steps": _TEXTS, "conflicts": _TEXTS,
+})
+ANSWER_NOTES_SCHEMA = _obj({"opener": {"type": "string"}, "cues": _TEXTS, "story": {"type": "string"}, "claims": _TEXTS,
+                            "shape": {"type": "string"}})
+ANSWER_CHECK_SCHEMA = _obj({
+    "summary": {"type": "string"}, "balance": {"type": "string"}, "holds_up": _TEXTS,
+    "issues": {"type": "array", "items": _obj({
+        "kind": {"type": "string", "enum": ["contradiction", "resume", "role", "interviewer", "unsupported", "story", "tone"]},
+        "severity": {"type": "string", "enum": ["high", "medium", "low"]}, "question_ids": _TEXTS,
+        "detail": {"type": "string"}, "fix": {"type": "string"}})},
 })
 LESSON_SCHEMA = _obj({
     "title": {"type": "string"}, "summary": {"type": "string"},
@@ -710,6 +720,10 @@ class FakeWriter(Backend):
             return _fake_mock_adapt(_fake_data(prompt))
         if schema is MOCK_REPORT_SCHEMA:
             return _fake_mock_report(_fake_data(prompt))
+        if schema is ANSWER_NOTES_SCHEMA:
+            return _fake_answer_notes(_fake_data(prompt))
+        if schema is ANSWER_CHECK_SCHEMA:
+            return _fake_answer_check(_fake_data(prompt))
         if "reply" in (schema.get("properties") or {}):
             return {"reply": "This is the built-in practice coach, so it can't read your numbers the way Claude "
                              "does. Start the dashboard with Claude Code installed for real coaching.\n\nA good "
@@ -829,7 +843,7 @@ def _fake_prep(data: dict) -> dict:
                   "likelihood": ("high", "medium", "low")[n % 3], "why": f"The job asks for topic {n + 1}.",
                   "interviewer": who if kinds[n % len(kinds)] == "interviewer" else "",
                   "covers": ["Your role", "The result"], "your_material": ["A line from your resume"], "watch_out": "Staying vague.",
-                  "follow_ups": ["What would you do differently?"]} for n in range(12)]
+                  "follow_ups": ["What would you do differently?"], "common": "pushback" if n == 0 else ""} for n in range(12)]
     return {"summary": "A practice comparison built without AI.", "strengths": [{"point": "Relevant experience", "evidence": "From your resume."}],
             "gaps": [{"title": "A missing skill", "severity": "high", "why": "The job asks for it.", "how_to_close": "Prepare one example."}],
             "resume_risks": ["A claim they will probe."], "stories": [{"title": "A real project", "from_resume": "Your resume", "use_for": "Leadership"}],
@@ -868,11 +882,41 @@ def _fake_mock_adapt(data: dict) -> dict:
 
 def _fake_mock_report(data: dict) -> dict:
     said = [t for t in data.get("transcript") or [] if t.get("who") == "you"]
+    spoken = _TEAM.search(" ".join(t.get("text", "") for t in said))
+    prepared = {m.group(1) for a in data.get("prepared_answers") or [] for m in [_TEAM.search(" ".join(a.get("claims") or []))] if m}
+    conflicts = [f"You said a team of {spoken.group(1)} here, but your prepared answers say {', '.join(sorted(prepared))}."] \
+        if spoken and prepared and spoken.group(1) not in prepared else []
     return {"score": 4 if said else 1, "verdict": "A practice report (no AI).", "signal": "mixed" if said else "no",
             "balance": "Balanced between technical and business.", "strengths": ["You answered."], "improve": ["Add numbers."],
             "questions": [{"question": "Question 1.1", "score": 3, "what_worked": "Clear.", "missing": "A result.",
                            "stronger_answer": "I led it and [add your real number] improved.", "practice_next": "Quantify the result."}],
-            "next_steps": ["Practise area 2."]}
+            "next_steps": ["Practise area 2."], "conflicts": conflicts}
+
+
+_TEAM = re.compile(r"team of (\d+)", re.I)
+
+
+def _fake_answer_notes(data: dict) -> dict:
+    text = str(data.get("answer") or "")
+    sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+", text) if x.strip()]
+    story = re.search(r"the (\w+) project", text, re.I)
+    return {"opener": sentences[0] if sentences else "", "cues": [" ".join(x.split()[:3]) for x in sentences[:4]],
+            "story": f"{story.group(1)} project" if story else "", "claims": [x for x in sentences if re.search(r"\d", x)][:8],
+            "shape": "A practice note (no AI)."}
+
+
+def _fake_answer_check(data: dict) -> dict:
+    sizes = {}
+    for a in data.get("answers") or []:
+        found = _TEAM.search(a.get("answer") or "")
+        if found:
+            sizes.setdefault(found.group(1), []).append(a["question_id"])
+    issues = []
+    if len(sizes) > 1:
+        issues.append({"kind": "contradiction", "severity": "high", "question_ids": [i for ids in sizes.values() for i in ids],
+                       "detail": "Your answers give different team sizes: " + ", ".join(sorted(sizes)) + ".",
+                       "fix": "Use the real number everywhere."})
+    return {"summary": "A practice check (no AI).", "balance": "Balanced.", "holds_up": ["Your role is clear."], "issues": issues}
 
 
 def _fake_lesson(data: dict) -> dict:

@@ -523,7 +523,8 @@ class Benchmark:
     def _pen(self, target: dict):
         config = models.read_config(self.store)
         key = (config.get("keys") or {}).get(target["provider"]) or ""
-        return models.build(target["provider"], target["model"], target.get("url") or "", key, "low")
+        return models.build(target["provider"], target["model"], target.get("url") or "", key, "low",
+                            models.account_for(self.store))
 
     def start(self, data: dict) -> dict:
         self._refuse_unless_owner()

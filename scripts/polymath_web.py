@@ -671,7 +671,7 @@ def models_post(app, path: str, body: dict) -> dict:
     if not models:
         raise NotFound(path)
     action = {"/api/models/scan": models.scan, "/api/models/test": models.test,
-              "/api/models/claude": models.claude}.get(path)
+              "/api/models/claude": models.claude, "/api/models/chatgpt/signout": models.chatgpt_sign_out}.get(path)
     if action:
         return action()
     action = {"/api/models/list": models.list, "/api/models/use": models.use,
@@ -749,7 +749,7 @@ def study_post(app, path: str, body: dict) -> dict:
 
 
 GOAL_ROUTE = engine.re.compile(r"^/api/goals/([a-f0-9]{16})/(message|retry|accept|archive|settings|milestone|"
-                               r"interview|practice|reveal|mock)$")
+                               r"interview|practice|reveal|mock|answer|recall|check-answers|add-question|remove-question)$")
 MOCK_ROUTE = engine.re.compile(r"^/api/goals/([a-f0-9]{16})/mock/([a-f0-9]{12})/(connect|route|finish|retry|delete)$")
 
 
@@ -810,6 +810,17 @@ def goals_post(app, path: str, body: dict) -> dict:
         return goals.interviews.reveal(gid, body.get("qid"))
     if action == "mock":
         return goals.interviews.mocks.create(gid, body)
+    bank = goals.interviews.answers
+    if action == "answer":
+        return bank.save(gid, body.get("qid"), body.get("text"))
+    if action == "recall":
+        return bank.recall(gid, body.get("qid"), body.get("ok") is True)
+    if action == "check-answers":
+        return bank.check(gid)
+    if action == "add-question":
+        return bank.add_question(gid, body.get("question"), body.get("category"))
+    if action == "remove-question":
+        return bank.remove_question(gid, body.get("qid"))
     return goals.milestone(gid, body.get("milestone"), body.get("action"))
 
 
@@ -1194,6 +1205,19 @@ class Handler(BaseHTTPRequestHandler):
             headers["Set-Cookie"] = cookie
         self.send(303, b"", headers=headers)
 
+    def chatgpt_callback(self, query: dict):
+        """ChatGPT sends the browser back here after sign-in. It needs no dashboard session (the browser may
+        not carry one on 127.0.0.1): only a state this dashboard issued, in the last ten minutes, is accepted."""
+        models = self.app.models
+        if not models:
+            raise NotFound("/auth/callback")
+        try:
+            models.chatgpt_finish(query)
+            models.account.problem = ""
+        except polymath_writer.WriterError as exc:
+            models.account.problem = str(exc)[:300]
+        return self.redirect("/#/models/chatgpt")
+
     def send_static(self, path: str):
         name, ctype = STATIC[path]
         body = (WEB_ROOT / name).read_bytes()
@@ -1389,6 +1413,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_login(200)
         if path == "/" and query.get("token"):
             return self.sign_in(query["token"][0])
+        if path == "/auth/callback":
+            return self.chatgpt_callback(query)
         if path not in PUBLIC_PATHS and not self.signed_in(api=path.startswith("/api/")):
             if path.startswith("/api/"):
                 return self.send_json(401, {"error": "Sign in first.", "login": "/login"})
@@ -1501,6 +1527,10 @@ class Handler(BaseHTTPRequestHandler):
             result = goals_post(self.app, path, data)
         elif path == "/api/voice":
             result = mock_post(self.app, path, data)
+        elif path == "/api/models/chatgpt/start":
+            if not self.app.models or getattr(self.server, "tls", False):
+                raise polymath_writer.WriterError("Sign in with ChatGPT needs the dashboard on http://127.0.0.1.", "bad_request")
+            result = self.app.models.chatgpt_start(self.server.server_address[1])
         elif path.startswith("/api/models/"):
             result = models_post(self.app, path, data)
         elif path.startswith("/api/bench/"):

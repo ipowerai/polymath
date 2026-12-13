@@ -422,6 +422,7 @@ The **AI model** tab chooses what writes your questions. Your progress stays whe
 | Kind | Options | Where your study data goes |
 | --- | --- | --- |
 | Claude subscription | Opus, Sonnet or Haiku through Claude Code | To Anthropic, on your plan |
+| ChatGPT plan | Any model your ChatGPT plan offers apps, after **Continue with ChatGPT** | To OpenAI, paid from your plan's allowance for apps |
 | API key | Anthropic (with the optional `anthropic` Python package), OpenAI, Google Gemini, OpenRouter, or any OpenAI-compatible API | To that provider, billed to your key |
 | On this computer | Ollama, LM Studio, or any OpenAI-compatible server | Stays on this computer, or the machine you point it at |
 
@@ -444,6 +445,18 @@ The model benchmark in `scripts/polymath_bench.py` is switched off for now.
   that can't run is reported, never swapped for another.
 - **Keys** are kept in `models.json` in your data folder, readable by your account only and left
   out of git. They are never sent to the page or logged.
+- **Signing in with ChatGPT** uses OpenAI's Sign in with ChatGPT for open-source apps, instead of an API key.
+  Click **Continue with ChatGPT** on the computer Polymath runs on: ChatGPT sends you back to
+  `http://127.0.0.1:<port>/auth/callback`, so it doesn't work from another machine or over `https`. The first
+  sign-in registers this install with OpenAI; later ones reuse it. Questions go to OpenAI's Responses API with
+  `store: false` and are paid from your plan's allowance for apps, which you set at
+  [chatgpt.com/settings/usage](https://chatgpt.com/settings/usage). The tokens are kept in `models.json` like a
+  key and never reach the page; the page shows only the account's email. **Sign out** revokes the sign-in at OpenAI.
+  There is no sign-in for Claude: Anthropic doesn't allow other apps to use a Claude subscription that way, so
+  Claude is Claude Code or an API key.
+- **Voice interviews** has the voice mock-interview settings: your OpenAI key, the realtime voice model, the voice
+  and the spend cap per interview. The realtime model list comes from your account once the key is saved. Signing in
+  with ChatGPT can't be used here, because ChatGPT plans don't cover realtime audio, so voice needs an API key.
 - **Web lookups need Claude Code.** Lessons, goal research and company or interviewer research
   say so when you use an API key. Practice, reviews, mocks and the coach work either way.
 
@@ -489,7 +502,11 @@ Word, RTF, text or Markdown file) and, if you know them, who will interview you.
 
 1. researches the company, the role and each interviewer's public professional background;
 2. compares your resume with the job: strengths, gaps, what they'll probe, and real stories to prepare;
-3. writes 25 to 35 likely questions, most likely first, each with the evidence for it;
+3. writes 25 to 35 likely questions, most likely first, each with the evidence for it. They always include the
+   questions nearly every interview asks (tell me about yourself, why this role, why leave, your most challenging
+   project, a time you pushed back, a failure, a conflict, changing a decision without authority, a hard
+   technical trade-off, explaining a technical decision to an executive, priorities, the work you're proudest
+   of, what you're getting better at), worded for this job, and at least five scenarios from the role's day-to-day work;
 4. has you answer first, then scores it, shows a stronger version built only from your own experience, and
    asks the follow-up an interviewer would.
 
@@ -502,7 +519,36 @@ What goes where:
   nothing about them is kept or used. If a profile can't be read, paste their bio.
 
 These are predictions, not known questions. Changing the details researches only what changed and keeps your
-practice.
+practice, your prepared answers and the questions you added.
+
+### Prepared answers
+
+Open a question and write the answer you mean to give under **Your prepared answer**, or start one from what
+you said in practice or from the stronger version the feedback wrote. Add any question you expect that isn't
+listed with **Add a question you expect**. Saving an answer has Claude (no tools) write notes to reread: the
+sentence to open with, a few cues in order, the story it rests on, and the facts it claims (numbers, team
+sizes, your role, dates).
+
+The **My answers** tab holds them together:
+
+- **Review** shows a question and asks you to say your answer out loud before you look at your notes, then mark
+  it *I had it* or *Shaky*. Answers you know come back after 1, 3, 7 and 14 days, shaky ones the same day, and
+  every answer comes up again the day before the interview.
+- **Do your answers agree?** has Claude (no tools) compare your answers with each other, your resume, the job
+  description, what the company expects of the role, what each confirmed interviewer focuses on, and what you
+  said in your last two mock interviews. It lists contradictions (a team of 8 in one answer and 12 in another),
+  claims your resume doesn't support, answers that pull against the role (too technical, or too high-level),
+  answers likely to land badly with an interviewer, and patterns such as never saying "I". Each comes with a
+  fix that doesn't invent experience. Change an answer and the check says it's out of date.
+- **Loose ends** flags a figure you left to fill in, such as `[add your real number]`, and one story carrying
+  more than three answers. These are worked out on your computer, with no AI call.
+- **Not prepared yet** lists the common questions, the ones you added and the most likely ones that have no
+  answer.
+- **Your notes to reread** puts every opening line and cue list on one page.
+
+Typed practice is also checked against your other prepared answers, and a mock interview's report lists anything
+you said aloud that contradicts them. Your prepared answers go only to Claude: the mock interview's plan, which
+is what the voice model sees, never includes them.
 
 ### Mock interviews by voice
 

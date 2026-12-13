@@ -23,6 +23,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 import polymath as engine
+import polymath_chatgpt as chatgpt
 import polymath_writer as writer
 
 CONFIG = "models.json"
@@ -40,6 +41,7 @@ CLAUDE_MODELS = ("opus", "sonnet", "haiku")
 
 PROVIDERS = {
     "claude": {"label": "Claude Code", "kind": "subscription", "protocol": "claude", "url": ""},
+    "chatgpt": {"label": "ChatGPT plan", "kind": "oauth", "protocol": "chatgpt", "url": chatgpt.API},
     "ollama": {"label": "Ollama", "kind": "local", "protocol": "ollama", "url": "http://127.0.0.1:11434"},
     "lmstudio": {"label": "LM Studio", "kind": "local", "protocol": "openai", "url": "http://127.0.0.1:1234/v1"},
     "local": {"label": "Another local server", "kind": "local", "protocol": "openai", "url": "", "needs_url": True},
@@ -449,6 +451,107 @@ class HTTPModel(writer.Backend):
         raise writer.WriterError("The server wouldn't accept any response format.", "failed")
 
 
+class ChatGPTModel(HTTPModel):
+    """A model on your ChatGPT plan, through Sign in with ChatGPT. Same calls as an API key, but each request
+    carries the signed-in token (refreshed as needed) and goes to the Responses API, which plan usage requires."""
+
+    def __init__(self, model: str, account, url: str = chatgpt.API):
+        super().__init__("chatgpt", model, url)
+        self.account = account
+        self.auth_ttl = (300, 30)
+
+    def describe(self) -> str:
+        return f"{self.model} on your ChatGPT plan"
+
+    def _send(self, method: str, path: str, payload=None, timeout: float = 30) -> tuple:
+        self.key = self.account.token()
+        return super()._send(method, path, payload, timeout)
+
+    def _problem(self, status: int, raw: bytes) -> writer.WriterError:
+        code, text = chatgpt.error_code(raw)
+        if code == "subscription_sharing_invalid_user" or status == 401:
+            self.account._drop_tokens()
+            return writer.WriterError("ChatGPT signed Polymath out. Sign in again on the AI model page.", "signed_out")
+        if code.startswith("subscription_sharing_usage") or status == 429:
+            return writer.WriterError(f"Your ChatGPT plan's allowance for apps is used up for now. See {chatgpt.USAGE_PAGE}, "
+                                      "or choose another model.", "usage_limit")
+        if code == "subscription_sharing_user_not_eligible":
+            return writer.WriterError("This ChatGPT account's plan can't be used by apps. Choose another model.", "plan_not_eligible")
+        if status == 404 and "model" in text.lower():
+            return writer.WriterError(f"Your ChatGPT plan doesn't offer {self.model}. Choose another.", "model_missing")
+        return super()._problem(status, raw)
+
+    def list_models(self, timeout: float = LIST_SECONDS) -> list:
+        status, raw = self._send("GET", "/models", timeout=timeout)
+        if status != 200:
+            raise self._problem(status, raw)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            raise writer.WriterError("ChatGPT's model list couldn't be read.", "failed")
+        rows = data.get("models") if isinstance(data, dict) else None
+        if isinstance(rows, list):
+            names = [r.get("slug") for r in rows if isinstance(r, dict) and r.get("visibility", "list") == "list"]
+        else:
+            names = [r.get("id") for r in (data.get("data") or []) if isinstance(r, dict)] if isinstance(data, dict) else []
+        return _chat_names([n for n in names if isinstance(n, str)])
+
+    def auth_status(self) -> dict:
+        if not self.account.view()["signed_in"]:
+            return {"ok": False, "method": "chatgpt", "code": "signed_out", "problem": "Sign in with ChatGPT on the AI model page."}
+        if self.rejected:
+            return {"ok": False, "method": "chatgpt", "code": self.rejected.code, "problem": str(self.rejected)}
+        return {"ok": True, "method": "chatgpt", "plan": None}
+
+    def run(self, system, prompt, schema=None, web=False, timeout=None, effort=None):
+        try:
+            return super().run(system, prompt, schema, web, timeout, effort)
+        except writer.WriterError as exc:
+            if exc.code in ("signed_out", "plan_not_eligible"):
+                self.rejected = exc
+            raise
+
+    def _openai(self, system: str, prompt: str, schema, limit: float) -> tuple:
+        refreshed = False
+        while True:
+            body = {"model": self.model, "instructions": system, "input": [{"role": "user", "content": prompt}],
+                    "store": False, "stream": True}
+            if schema and self.format == "json_schema":
+                body["text"] = {"format": {"type": "json_schema", "name": "polymath", "schema": schema, "strict": True}}
+            elif schema:
+                body["instructions"] = (f"{system}\n\nReturn one JSON object and nothing else. It must match this JSON schema:\n"
+                                        + json.dumps(schema, separators=(",", ":")))
+            status, raw = self._send("POST", "/responses", body, limit)
+            code, text = chatgpt.error_code(raw) if status != 200 else ("", "")
+            if status == 401 and not refreshed and code != "subscription_sharing_invalid_user":
+                refreshed = True
+                self.account.token(force=True)
+                continue
+            if status == 400 and schema and self.format == "json_schema" and (
+                    code == "subscription_sharing_unsupported_capability" or re.search(r"text|format|schema", text, re.I)):
+                self.format = "plain"   # this route can't do structured output: say it in the instructions instead
+                continue
+            if status != 200:
+                raise self._problem(status, raw)
+            try:
+                return chatgpt.parse_stream(raw)
+            except chatgpt.StreamError as exc:
+                raise self._problem(429 if exc.api_code.startswith("subscription_sharing_usage") else 500,
+                                    json.dumps({"error": {"code": exc.api_code, "message": str(exc)}}).encode())
+
+
+_ACCOUNTS, _ACCOUNTS_LOCK = {}, threading.Lock()
+
+
+def account_for(store) -> "chatgpt.Account":
+    """One ChatGPT sign-in per data folder, shared by the writer and the settings page (the refresh token rotates)."""
+    key = str(store.root)
+    with _ACCOUNTS_LOCK:
+        if key not in _ACCOUNTS:
+            _ACCOUNTS[key] = chatgpt.Account(lambda: read_config(store), lambda change: write_config(store, change))
+        return _ACCOUNTS[key]
+
+
 def _anthropic_names(key: str) -> list:
     try:
         import anthropic
@@ -465,7 +568,7 @@ def _anthropic_names(key: str) -> list:
         raise writer.WriterError(f"Anthropic couldn't list its models: {str(exc)[:160]}", "failed")
 
 
-def build(provider: str, model: str, url: str = "", key: str = "", effort: str = "low"):
+def build(provider: str, model: str, url: str = "", key: str = "", effort: str = "low", account=None):
     """The writer for a choice (nothing is called yet)."""
     spec = PROVIDERS.get(provider)
     if not spec:
@@ -479,6 +582,10 @@ def build(provider: str, model: str, url: str = "", key: str = "", effort: str =
         raise writer.WriterError("Choose a model.", "bad_request")
     if spec["kind"] == "key" and not key:
         raise writer.WriterError(f"Enter your {spec['label']} API key.", "key_missing")
+    if spec["protocol"] == "chatgpt":
+        if not account or not account.view()["signed_in"]:
+            raise writer.WriterError("Sign in with ChatGPT first.", "signed_out")
+        return ChatGPTModel(model, account, url or spec["url"])
     if spec["protocol"] == "anthropic":
         return writer.AnthropicAPI(model, effort, api_key=key)
     base = clean_url(url or spec["url"], spec["protocol"])
@@ -531,7 +638,7 @@ def startup_writer(store, model: str = "opus", effort: str = "low"):
                            "no_model")
         try:
             return build(pid, active.get("model"), active.get("url") or "", (config.get("keys") or {}).get(pid) or "",
-                         effort)
+                         effort, account_for(store))
         except writer.WriterError as exc:
             return NoModel(f"Your saved model can't be used: {exc} Choose one on the AI model page.", exc.code)
     return writer.pick_writer("auto", model, effort) or NoModel(
@@ -546,6 +653,7 @@ class Models:
         self.lock = threading.Lock()
         self.switching = threading.Lock()
         self.bench = None       # the benchmark, whose results label each model
+        self.account = account_for(store)
 
     def _url(self, pid: str, config: dict = None) -> str:
         config = read_config(self.store) if config is None else config
@@ -609,6 +717,8 @@ class Models:
                 row["has_key"] = bool(keys.get(pid))  # whether one is saved: the key itself never leaves the server
             if pid == "claude":
                 row.update(installed=writer.ClaudeCLI().available(), models=list(CLAUDE_MODELS))
+            if pid == "chatgpt":
+                row.update(self.account.view())
             rows.append(row)
         return {"locked": self.locked, "status": self.status(), "providers": rows, "benchmark": bool(self.bench),
                 "ratings": self.bench.ratings() if self.bench else {}}
@@ -642,6 +752,8 @@ class Models:
         if pid == "claude":
             return {"models": list(CLAUDE_MODELS)}
         config = read_config(self.store)
+        if pid == "chatgpt":
+            return {"models": ChatGPTModel("list", self.account, self._url(pid, config)).list_models()}
         key = self._key(pid, data, config)
         if spec["kind"] == "key" and not key:
             raise writer.WriterError(f"Enter your {spec['label']} API key.", "key_missing")
@@ -673,7 +785,9 @@ class Models:
             if spec["protocol"] in ("openai", "ollama"):
                 url = clean_url(data.get("url") or self._url(pid, config), spec["protocol"])
             model = str(data.get("model") or "").strip()
-            pen = build(pid, model, url, key, self.effort)
+            if pid == "chatgpt":
+                url = self._url(pid, config)
+            pen = build(pid, model, url, key, self.effort, self.account)
             self._try(pen)
 
             def change(c):
@@ -712,6 +826,21 @@ class Models:
         self._try(pen)
         self.study.recheck()
         return {"seconds": round(time.time() - began, 1), "status": self.status()}
+
+    # -- Sign in with ChatGPT --
+    def chatgpt_start(self, port: int) -> dict:
+        self._refuse_if_locked()
+        return self.account.start(port)
+
+    def chatgpt_finish(self, query: dict) -> dict:
+        return self.account.finish(query)
+
+    def chatgpt_sign_out(self) -> dict:
+        self._refuse_if_locked()
+        if self.current()["provider"] == "chatgpt":
+            raise writer.WriterError("Your ChatGPT plan is writing your questions. Switch to another model first.", "in_use")
+        self.account.sign_out()
+        return self.view()
 
     def forget(self, data: dict) -> dict:
         self._refuse_if_locked()

@@ -338,6 +338,16 @@ class Call(Base):
             self.assertNotIn(private, body)
         self.assertEqual(self.m(mid)["status"], "live")
 
+    def test_your_prepared_answers_never_go_to_openai(self):
+        bank = self.goals.interviews.answers
+        qid = next(q["id"] for q in self.view()["prep"]["questions"] if q.get("common") == "intro")
+        bank.save(self.gid, qid, "ANSWER-PRIVATE I lead integration architecture and ran a team of 8 on a payments platform.")
+        until(lambda: not next(q for q in self.view()["prep"]["questions"] if q["id"] == qid)["answer"]["pending"])
+        self.live()
+        self.assertNotIn("ANSWER-PRIVATE", json.dumps([c["body"].decode() if isinstance(c["body"], bytes) else c["body"] for c in self.openai.calls]))
+        plan_call = next(c for c in self.pen.calls if c["schema"] is writer.MOCK_PLAN_SCHEMA)
+        self.assertNotIn("ANSWER-PRIVATE", plan_call["prompt"])
+
     def test_no_key_no_call(self):
         mid = self.planned()
         with self.assertRaises(writer.WriterError) as caught:
@@ -437,6 +447,18 @@ class Report(Base):
         self.assertEqual([t["who"] for t in shown["transcript"]], ["interviewer", "you"])
         self.assertEqual(shown["notes"][0]["summary"], "Vague.")
         self.assertIn("Question 1.1", json.dumps(shown["plan"]))
+
+    def test_what_you_said_is_checked_against_your_prepared_answers(self):
+        bank = self.goals.interviews.answers
+        qid = next(q["id"] for q in self.view()["prep"]["questions"] if q.get("common") == "intro")
+        bank.save(self.gid, qid, "I lead integration architecture. Most recently I ran a team of 8 engineers on a payments platform.")
+        until(lambda: not next(q for q in self.view()["prep"]["questions"] if q["id"] == qid)["answer"]["pending"])
+        mid, _ = self.live()
+        self.mocks.finish(self.gid, mid, {"lines": [{"n": 0, "who": "you", "text": "I ran a team of 20 engineers."}], "usage": {}})
+        until(lambda: self.m(mid)["status"] in ("done", "failed"))
+        report_call = next(c for c in self.pen.calls if c["schema"] is writer.MOCK_REPORT_SCHEMA)
+        self.assertIn("prepared_answers", report_call["prompt"])
+        self.assertIn("team of 20", self.m(mid)["report"]["conflicts"][0])
 
     def test_nothing_said_means_nothing_to_judge(self):
         mid, _ = self.live()
