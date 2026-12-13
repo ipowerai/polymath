@@ -493,6 +493,32 @@ def read_config(store) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+_CONFIG_LOCK = threading.Lock()
+
+
+def write_config(store, change) -> None:
+    """Change models.json (owner-only: it holds API keys) in one step."""
+    with _CONFIG_LOCK:
+        config = read_config(store)
+        change(config)
+        root = store.root
+        root.mkdir(parents=True, exist_ok=True)
+        engine.ensure_gitignore(root, (CONFIG,))
+        fd, tmp = tempfile.mkstemp(dir=str(root), prefix=f".{CONFIG}-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(f.fileno(), 0o600)
+                json.dump(config, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, root / CONFIG)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+
 def startup_writer(store, model: str = "opus", effort: str = "low"):
     """What to run on: the saved choice; with none saved, Claude Code if it is here; else nothing yet. A saved
     choice that can't be used is reported, never swapped for another provider your data wasn't meant for."""
@@ -529,25 +555,7 @@ class Models:
         return (config.get("urls") or {}).get(pid) or self.defaults.get(pid) or PROVIDERS[pid]["url"]
 
     def _save(self, change) -> None:
-        with self.lock:
-            config = read_config(self.store)
-            change(config)
-            root = self.store.root
-            root.mkdir(parents=True, exist_ok=True)
-            engine.ensure_gitignore(root, (CONFIG,))
-            fd, tmp = tempfile.mkstemp(dir=str(root), prefix=f".{CONFIG}-")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    if hasattr(os, "fchmod"):
-                        os.fchmod(f.fileno(), 0o600)
-                    json.dump(config, f, ensure_ascii=False, indent=1)
-                os.replace(tmp, root / CONFIG)
-            except BaseException:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                raise
+        write_config(self.store, change)
 
     def _refuse_if_locked(self) -> None:
         if self.locked:

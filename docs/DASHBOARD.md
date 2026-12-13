@@ -504,3 +504,31 @@ What goes where:
 These are predictions, not known questions. Changing the details researches only what changed and keeps your
 practice.
 
+### Mock interviews by voice
+
+**An interview → Mock interview.** Rehearse the whole interview out loud with an AI interviewer.
+
+1. **Voice settings.** Add your OpenAI API key once and pick a realtime voice model (the mini model costs about a
+   third as much), a voice, and a spend cap per interview (default $5). The key is checked against OpenAI and
+   kept in `models.json` on this computer; the page never sees it.
+2. **Plan a mock interview.** Choose the length (15 to 60 minutes), the interviewer (one from your list, or let
+   Polymath pick), the round, and anything to focus on. You can use a different resume or job description for
+   this one mock. Claude then writes the interview: timed sections, the questions, and for each question the
+   follow-up a sharp interviewer would ask for each kind of answer (strong, vague, off-target, contradicting the
+   resume). The plan stays hidden until the interview is over.
+3. **Start the interview.** The interviewer speaks through OpenAI's realtime voice model. After each answer it
+   tells Polymath which kind of answer it heard, and Polymath answers with what to ask next: a planned
+   follow-up, the next question, or the close. Polymath keeps the time and the spend cap. Each time a section
+   ends, Claude rewrites the sections still to come from how your answers went, in the background. Use
+   headphones so the interviewer doesn't hear itself.
+4. **The report.** When you end the call, Claude reads the transcript and writes the debrief: a score and the
+   hiring signal a panel would record, how you came across, what worked, what to improve, each question with a
+   stronger answer built only from your own experience, and what to practise next. The transcript and the plan
+   behind it (with what the interviewer heard on each question) are shown with it.
+
+What goes where: Claude plans and judges the interview with no tools. OpenAI receives your voice, the interview
+plan (written from your resume and the job) and a few public company facts, billed to your key. It doesn't
+receive your resume itself, the job description or your notes. The browser's call is set up through Polymath's
+own server, which adds your key, so the key never reaches the page. If the line drops, **Reconnect** carries on
+where it left off.
+

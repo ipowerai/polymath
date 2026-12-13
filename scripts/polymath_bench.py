@@ -50,7 +50,7 @@ DEFAULT_BUDGET, MAX_BUDGET = 15.0, 200.0
 # (blind $0.012-0.023, second look $0.05-0.27, in USD at API prices; a syllabus took from 2 to over 15 minutes).
 TYPICAL = {"blind_usd": 0.02, "adjudicate_usd": 0.15, "question_seconds": 85, "check_seconds": 12, "syllabus_seconds": 600}
 PAUSE_CODES = {"model_offline", "model_missing", "model_memory", "key_rejected", "usage_limit", "signed_out", "api_key",
-               "not_subscription", "writer_missing", "no_model", "stopped", "unsafe", "model", "key_missing", "bad_url"}
+               "not_subscription", "writer_missing", "starting", "no_model", "stopped", "unsafe", "model", "key_missing", "bad_url"}
 _TEXTS = {"type": "array", "items": {"type": "string"}}
 BLIND_SCHEMA = writer._obj({"answer": _TEXTS, "defensible": {"type": "boolean"}, "confidence": {"type": "integer"},
                             "problem": {"type": "string"}})

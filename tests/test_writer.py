@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -212,6 +213,8 @@ here = {here!r}
 mode_file = os.path.join(here, "mode")
 mode = open(mode_file).read().strip() if os.path.exists(mode_file) else "ok"
 if sys.argv[1:3] == ["auth", "status"]:
+    if mode == "cold-start":  # a first launch slower than the check waits
+        time.sleep(1.5)
     status = {{"loggedIn": mode != "signed-out", "authMethod": "claude.ai", "apiProvider": "firstParty",
               "subscriptionType": "max"}}
     if mode == "console":
@@ -283,6 +286,20 @@ class ClaudeCode(unittest.TestCase):
 
     def calls(self):
         return [json.loads(line) for line in (self.here / "calls.jsonl").read_text().splitlines()]
+
+    def test_a_slow_first_launch_is_reported_as_starting_and_left_to_finish(self):
+        self.mode("cold-start")
+        with mock.patch.object(writer, "AUTH_TIMEOUT", 0.3):
+            first = self.cli().auth_status()
+            self.assertEqual(first["code"], "starting")
+            self.assertFalse(first["ok"])
+            starts = [t for t in threading.enumerate() if t.name == "claude-cold-start"]
+            self.assertTrue(starts)  # the launch is not killed: it finishes in the background
+            for t in starts:
+                t.join(timeout=10)
+                self.assertFalse(t.is_alive())
+        self.mode("ok")
+        self.assertTrue(self.cli().auth_status()["ok"])
 
     def test_the_cli_runs_with_no_tools_no_project_and_the_prompt_on_stdin(self):
         cli = self.cli()

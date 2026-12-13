@@ -1744,6 +1744,7 @@
     not_subscription: 'Claude Code isn’t logged in with a Claude subscription, so nothing was written.',
     no_subscription: 'Your Claude account has no active subscription, so nothing was written.',
     writer_missing: 'Claude Code couldn’t be started.',
+    starting: 'Claude Code is still starting (its first launch in the background app can take up to a minute). Try again in a minute.',
     stopped: 'The dashboard stopped while this was being written.',
   };
   const studyInfo = () => (app.state && app.state.app && app.state.app.study) || {available: false};
@@ -4109,7 +4110,7 @@
   const BUSY_HINT = {thinking: ['Usually under 30 seconds.', 20], researching: ['Reading the official sources. Usually 1 to 4 minutes.', 90],
     planning: ['Usually about a minute.', 40]};
   const goalWorking = (g) => !!(g && (g.busy || ((g.plan || {}).milestones || []).some((m) => m.building)
-    || ((g.prep || {}).questions || []).some((q) => q.checking)));
+    || ((g.prep || {}).questions || []).some((q) => q.checking) || (g.mocks || []).some((m) => m.status === 'planning' || m.status === 'evaluating')));
   const onGoal = (id) => !!(app.route && app.route.name === 'goals' && app.route.id === id);
   async function loadGoal(id) {
     if (goalUI.loading) return;
@@ -4608,11 +4609,314 @@
       miniStat('Questions ready', `${g.done_count}/${total}`, 'scored 4 or more'), miniStat('Interview', when.split(' · ')[0], when.split(' · ')[1] || ''),
       miniStat('Interviewers', String((g.job.interviewers || []).length), 'researched where confirmed')),
     h('div', {style: {marginTop: '12px'}}, goalProgress(g))]}) : null;
-    const tabs = [['questions', `Likely questions${total ? ` (${total})` : ''}`], ['fit', 'Your fit'], ['company', 'Company'], ['people', 'Interviewers'], ['ask', 'Questions to ask'], ['details', 'Job details']];
-    const body = {questions: ivQuestions, fit: ivFit, company: ivCompany, people: ivPeople, ask: ivAsk, details: ivDetails}[tab](g);
+    const tabs = [['questions', `Likely questions${total ? ` (${total})` : ''}`], ['mock', 'Mock interview'], ['fit', 'Your fit'], ['company', 'Company'], ['people', 'Interviewers'], ['ask', 'Questions to ask'], ['details', 'Job details']];
+    const body = {questions: ivQuestions, mock: ivMocks, fit: ivFit, company: ivCompany, people: ivPeople, ask: ivAsk, details: ivDetails}[tab](g);
     return h('div', {class: 'stack'}, pageHead(g.title, null, null, [h('a', {href: '#/goals'}, 'Goals')]), steps, status, summary,
       h('div', {class: 'prompts iv-tabs', role: 'group', 'aria-label': 'Sections'}, tabs.map(([id, label]) => h('button', {class: 'chip', type: 'button', 'aria-pressed': String(tab === id),
         'data-focus': `ivtab:${id}`, onclick: () => { ivUI.tab[g.id] = id; render(); }}, label))), body);
+  }
+
+  // --- mock interviews by voice: Claude plans it, a realtime voice model runs it, Claude judges it -------------
+  const mockUI = {voice: null, voiceLoading: false, editing: false, keyDraft: '', form: {}, live: null};
+  const MOCK_STATUS = {planning: ['Planning', ''], ready: ['Ready', 'status-next'], live: ['Interrupted', 'status-next'],
+    evaluating: ['Writing the report', ''], done: ['Done', 'status-done'], failed: ['Didn’t finish', ''], stalled: ['Stopped', ''], ended: ['Ended', '']};
+  const MOCK_SIGNAL = {strong_no: 'Strong no hire', no: 'No hire', mixed: 'Mixed', yes: 'Hire', strong_yes: 'Strong hire'};
+  const USAGE_KEYS = ['audio_in', 'audio_out', 'cached', 'text_in', 'text_out'];
+  const usd = (n) => `$${(Number(n) || 0).toFixed(2)}`;
+  const mmss = (min) => { const s = Math.max(0, Math.round(min * 60)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  function loadVoice(force) {
+    if ((mockUI.voice && !force) || mockUI.voiceLoading) return;
+    mockUI.voiceLoading = true;
+    getJSON('api/voice').then((v) => { mockUI.voice = v; }).catch((e) => toast(e.message || String(e), true))
+      .finally(() => { mockUI.voiceLoading = false; redraw(); });
+  }
+  async function saveVoice(body) {
+    if (busy('voice')) return;
+    study.keys.add('voice');
+    redraw();
+    try {
+      mockUI.voice = await post('api/voice', body);
+      mockUI.keyDraft = '';
+      mockUI.editing = false;
+      toast('Voice settings saved.');
+    } catch (e) { toast(e.message || String(e), true); }
+    finally { study.keys.delete('voice'); redraw(); }
+  }
+  function voiceCard() {
+    const v = mockUI.voice;
+    if (!v) { loadVoice(); return card({body: h('p', {class: 'small muted'}, 'Loading voice settings…')}); }
+    if (v.has_key && v.model && !mockUI.editing) {
+      return card({title: 'Voice', sub: `${v.model} · voice “${v.voice}” · stops at ${usd(v.cap_usd)} per interview. Billed to your OpenAI key.`,
+        actions: [h('button', {class: 'btn btn-small', type: 'button', onclick: () => { mockUI.editing = true; render(); }}, 'Change')]});
+    }
+    const key = h('input', {class: 'input', type: 'password', autocomplete: 'off', 'data-focus': 'voice:key', 'aria-label': 'OpenAI API key',
+      placeholder: v.has_key ? 'Saved. Enter a new key only to replace it.' : 'Your OpenAI API key'});
+    key.value = mockUI.keyDraft;
+    key.addEventListener('input', () => { mockUI.keyDraft = key.value; });
+    const pick = {model: v.model, voice: v.voice, cap_usd: v.cap_usd};
+    const models = (v.models || []).length ? h('select', {class: 'input', 'aria-label': 'Voice model', onchange: (e) => { pick.model = e.target.value; }},
+      v.models.map((m) => h('option', {value: m, selected: m === v.model}, m))) : null;
+    const voices = h('select', {class: 'input', 'aria-label': 'Voice', onchange: (e) => { pick.voice = e.target.value; }},
+      v.voices.map((x) => h('option', {value: x, selected: x === v.voice}, x)));
+    const cap = h('input', {class: 'input', type: 'number', min: '0.5', max: '50', step: '0.5', 'aria-label': 'Spend cap in dollars'});
+    cap.value = String(v.cap_usd);
+    cap.addEventListener('input', () => { pick.cap_usd = Number(cap.value); });
+    const label = (text, el, hint) => h('label', {class: 'iv-field'}, h('span', {class: 'stat-label'}, text), el, hint ? h('span', {class: 'small muted'}, hint) : null);
+    return card({title: 'Voice settings', sub: 'The interviewer speaks through OpenAI’s realtime voice model, on your own API key. The key stays on this computer: this page never sees it.',
+      body: [h('div', {class: 'iv-grid'}, label('OpenAI API key', key, 'From platform.openai.com → API keys.'),
+        models ? label('Voice model', models, 'The mini model costs about a third as much. The spend so far shows during the call.') : null,
+        label('Voice', voices), label('Stop at this much per interview (USD)', cap, 'The interviewer wraps up when the estimate reaches it.')),
+        h('div', {class: 'form-actions'}, h('button', {class: 'btn btn-primary btn-small', type: 'button', disabled: busy('voice'),
+          onclick: () => saveVoice({key: mockUI.keyDraft.trim(), model: pick.model, voice: pick.voice, cap_usd: pick.cap_usd})}, busy('voice') ? 'Checking the key…' : 'Save'),
+        v.has_key && v.model ? h('button', {class: 'btn btn-small', type: 'button', onclick: () => { mockUI.editing = false; render(); }}, 'Cancel') : null)]});
+  }
+  function mockForm(g) {
+    const d = mockUI.form[g.id] || (mockUI.form[g.id] = {minutes: 30, interviewer: '', round: g.job.round || '', focus: '', ownResume: false, resume: '', ownJD: false, description: ''});
+    const people = g.job.interviewers || [];
+    const label = (text, el, hint) => h('label', {class: 'iv-field'}, h('span', {class: 'stat-label'}, text), el, hint ? h('span', {class: 'small muted'}, hint) : null);
+    const minutes = h('select', {class: 'input', 'aria-label': 'Length', onchange: (e) => { d.minutes = Number(e.target.value); }},
+      [15, 30, 45, 60].map((n) => h('option', {value: String(n), selected: n === d.minutes}, `${n} minutes`)));
+    const who = h('select', {class: 'input', 'aria-label': 'Interviewer', onchange: (e) => { d.interviewer = e.target.value; }},
+      h('option', {value: '', selected: !d.interviewer}, 'Polymath picks one'), people.map((p) => h('option', {value: p.name, selected: p.name === d.interviewer}, p.title ? `${p.name}, ${p.title}` : p.name)));
+    const own = (flag, key, title, upload) => {
+      const box = h('input', {type: 'checkbox', checked: !!d[flag]});
+      box.addEventListener('change', () => { d[flag] = box.checked; render(); });
+      return h('div', {class: 'iv-field is-wide'}, h('label', {class: 'check'}, box, ` ${title}`),
+        d[flag] ? [ivField(d, key, '', {rows: 8, wide: true, scope: `mock:${g.id}`, placeholder: 'Paste it here, or upload a file'}), uploadButton(d, key, upload)] : null);
+    };
+    const go = () => {
+      const body = {minutes: d.minutes, interviewer: d.interviewer, round: d.round, focus: d.focus,
+        resume: d.ownResume ? d.resume : '', description: d.ownJD ? d.description : ''};
+      if (d.ownResume && d.resume.trim().length < 40) { toast('Add the resume for this interview, or untick the box.', true); return; }
+      if (d.ownJD && d.description.trim().length < 40) { toast('Add the job description for this interview, or untick the box.', true); return; }
+      goalAct(g, 'mock', body, `mock-new:${g.id}`).then((out) => { if (out) { delete mockUI.form[g.id]; redraw(); } });
+    };
+    return card({title: 'Plan a mock interview', sub: 'Claude designs the interview from the research, the job and your resume, with the follow-ups it would ask for each kind of answer. That takes 2 to 5 minutes. Then you talk it through out loud.',
+      body: [h('div', {class: 'iv-grid'}, label('Length', minutes), label('Interviewer', who, people.length ? null : 'Add interviewers under Job details to rehearse with a specific person.'),
+        ivField(d, 'round', 'Which round', {scope: `mock:${g.id}`, placeholder: 'Technical screen, hiring manager, panel…'}),
+        ivField(d, 'focus', 'Anything to focus on', {rows: 3, wide: true, scope: `mock:${g.id}`, placeholder: 'For example: push me on integration architecture and on balancing technical and business answers.'}),
+        own('ownResume', 'resume', 'Use a different resume for this interview', 'Upload a resume'),
+        own('ownJD', 'description', 'Use a different job description for this interview', 'Upload a job description')),
+      h('div', {class: 'form-actions'}, h('button', {class: 'btn btn-primary', type: 'button', disabled: !canStudy() || busy(`mock-new:${g.id}`) || !!g.busy, onclick: go}, 'Plan this interview'),
+        g.busy ? h('span', {class: 'small muted'}, 'Available once the research is done.') : null)]});
+  }
+  // -- the call --
+  function mockSend(L, event) { if (L.dc && L.dc.readyState === 'open') L.dc.send(JSON.stringify(event)); }
+  function mockLine(L, who, text) { const n = L.n++; L.lines.push({n, who, text}); return n; }
+  function mockUnsent(L) { return L.lines.filter((t) => t.text && L.sent[t.n] !== t.text).map((t) => ({n: t.n, who: t.who, text: t.text})); }
+  function mockCost(L) { return USAGE_KEYS.reduce((sum, k) => sum + (L.usage[k] || 0) * ((L.prices || {})[k] || 0), 0) / 1e6; }
+  function mockLive() {
+    const L = mockUI.live;
+    const el = view.querySelector('[data-mock-live]');
+    if (!L || !el) return;
+    el.replaceChildren(...liveBody(L));
+  }
+  async function mockStart(g, m) {
+    if (mockUI.live) { toast('An interview is already running.', true); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.RTCPeerConnection) { toast('This browser can’t make voice calls. Try Chrome, Edge or Safari.', true); return; }
+    const L = {gid: g.id, mid: m.id, title: mockTitle(m), status: 'Asking for your microphone…', lines: [], sent: {}, n: m.next_line || 0,
+      usage: Object.fromEntries(USAGE_KEYS.map((k) => [k, 0])), cost: 0, cap: 0, prices: null, started: Date.now(), elapsed0: 0, minutes: m.minutes,
+      muted: false, ending: false, wrapping: false, items: {}, section: '', speaking: false, asked: 0};
+    mockUI.live = L;
+    render();
+    try {
+      L.stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+      L.status = 'Connecting…';
+      mockLive();
+      L.pc = new RTCPeerConnection();
+      L.audio = new Audio();
+      L.audio.autoplay = true;
+      L.pc.ontrack = (e) => { L.audio.srcObject = e.streams[0]; };
+      L.pc.addTrack(L.stream.getAudioTracks()[0], L.stream);
+      L.dc = L.pc.createDataChannel('oai-events');
+      L.dc.addEventListener('open', () => { L.status = 'Live'; mockSend(L, {type: 'response.create'}); mockLive(); });
+      L.dc.addEventListener('message', (e) => mockEvent(L, e.data));
+      L.pc.addEventListener('connectionstatechange', () => {
+        if (['failed', 'disconnected', 'closed'].includes(L.pc.connectionState) && !L.ending) { L.status = 'The line dropped. End the interview, then reconnect from the list.'; mockLive(); }
+      });
+      const offer = await L.pc.createOffer();
+      await L.pc.setLocalDescription(offer);
+      const out = await post(`api/goals/${g.id}/mock/${m.id}/connect`, {sdp: offer.sdp});
+      Object.assign(L, {cap: out.cap_usd, prices: out.prices, minutes: out.minutes, elapsed0: out.elapsed || 0, started: Date.now(), section: (out.first || {}).section || ''});
+      await L.pc.setRemoteDescription({type: 'answer', sdp: out.sdp});
+      L.timer = setInterval(() => mockTick(L), 1000);
+      window.addEventListener('beforeunload', mockLeaving);
+    } catch (err) {
+      mockTeardown(L);
+      mockUI.live = null;
+      toast(err.name === 'NotAllowedError' ? 'Polymath needs your microphone. Allow it in the browser’s address bar, then try again.' : (err.message || String(err)), true);
+      if (goalUI.view && goalUI.view.id === g.id) loadGoal(g.id);
+      render();
+    }
+  }
+  function mockLeaving(e) { if (mockUI.live) { e.preventDefault(); e.returnValue = ''; } }
+  function mockTeardown(L) {
+    clearInterval(L.timer);
+    try { if (L.dc) L.dc.close(); } catch (e) { /* already closed */ }
+    try { if (L.pc) L.pc.close(); } catch (e) { /* already closed */ }
+    if (L.stream) L.stream.getTracks().forEach((t) => t.stop());
+    if (L.audio) L.audio.srcObject = null;
+    window.removeEventListener('beforeunload', mockLeaving);
+  }
+  function mockEvent(L, raw) {
+    let e;
+    try { e = JSON.parse(raw); } catch (err) { return; }
+    const it = e.item || {};
+    if ((e.type === 'conversation.item.created' || e.type === 'conversation.item.added') && it.role === 'user' && !(it.id in L.items)) {
+      L.items[it.id] = mockLine(L, 'you', '');   // keeps your words in order, even when the transcription comes later
+    } else if (e.type === 'conversation.item.input_audio_transcription.completed') {
+      const n = e.item_id in L.items ? L.items[e.item_id] : (L.items[e.item_id] = mockLine(L, 'you', ''));
+      const line = L.lines.find((t) => t.n === n);
+      if (line) line.text = String(e.transcript || '').trim();
+      mockLive();
+    } else if (e.type === 'response.output_audio_transcript.done' || e.type === 'response.audio_transcript.done') {
+      if (String(e.transcript || '').trim()) mockLine(L, 'interviewer', String(e.transcript).trim());
+      mockLive();
+    } else if (e.type === 'input_audio_buffer.speech_started' || e.type === 'input_audio_buffer.speech_stopped') {
+      L.speaking = e.type === 'input_audio_buffer.speech_started';
+      mockLive();
+    } else if (e.type === 'response.done') {
+      mockDone(L, e.response || {});
+    } else if (e.type === 'error') {
+      toast(`The voice service: ${(e.error || {}).message || 'something went wrong'}`, true);
+    }
+  }
+  function mockDone(L, r) {
+    const u = r.usage || {}, inD = u.input_token_details || {}, outD = u.output_token_details || {}, cd = inD.cached_tokens_details || {};
+    const cached = inD.cached_tokens || 0, cachedAudio = cd.audio_tokens || 0, cachedText = cd.text_tokens != null ? cd.text_tokens : Math.max(0, cached - cachedAudio);
+    L.usage.audio_in += Math.max(0, (inD.audio_tokens || 0) - cachedAudio);
+    L.usage.text_in += Math.max(0, (inD.text_tokens || 0) - cachedText);
+    L.usage.cached += cached;
+    L.usage.audio_out += outD.audio_tokens || 0;
+    L.usage.text_out += outD.text_tokens || 0;
+    L.cost = mockCost(L);
+    for (const out of r.output || []) if (out.type === 'function_call' && out.name === 'route_answer') mockRoute(L, out);
+    if (L.cap && L.cost >= L.cap && !L.wrapping) mockWrapUp(L, 'we have reached the time I have today');
+    mockLive();
+  }
+  async function mockRoute(L, call) {
+    let args = {};
+    try { args = JSON.parse(call.arguments || '{}'); } catch (err) { args = {}; }
+    const lines = mockUnsent(L);
+    let output;
+    try {
+      const res = await post(`api/goals/${L.gid}/mock/${L.mid}/route`, {...args, lines, usage: L.usage});
+      lines.forEach((t) => { L.sent[t.n] = t.text; });
+      output = res.output;
+      L.section = output.section || L.section;
+      if (output.next === 'question') L.asked++;
+      if (output.next === 'close') L.closing = true;
+    } catch (err) {
+      toast(err.message || String(err), true);
+      output = {next: 'follow_up', say: '', instruction: 'Ask the candidate to say a little more about their last answer, then call route_answer again with the same question_id.'};
+    }
+    mockSend(L, {type: 'conversation.item.create', item: {type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(output)}});
+    mockSend(L, {type: 'response.create'});
+    mockLive();
+  }
+  function mockWrapUp(L, why) {
+    L.wrapping = true;
+    mockSend(L, {type: 'response.create', response: {instructions: `Say, briefly and politely, that you have to stop here because ${why}. Thank the candidate and say goodbye. Don't ask anything else.`}});
+    setTimeout(() => { if (mockUI.live === L) mockEnd(L); }, 25000);
+  }
+  function mockTick(L) {
+    const at = L.elapsed0 + (Date.now() - L.started) / 60000;
+    if (at >= L.minutes + 2 && !L.wrapping) mockWrapUp(L, 'we are out of time');
+    const clock = view.querySelector('[data-mock-clock]');
+    if (clock) clock.textContent = `${mmss(at)} of ${L.minutes}:00`;
+  }
+  async function mockEnd(L) {
+    if (L.ending) return;
+    L.ending = true;
+    L.status = 'Ending…';
+    mockLive();
+    mockTeardown(L);
+    const out = await act(`api/goals/${L.gid}/mock/${L.mid}/finish`, {lines: mockUnsent(L), usage: L.usage}, {key: `mock-end:${L.mid}`});
+    mockUI.live = null;
+    if (out && out.id === L.gid) goalUI.view = out;
+    refresh();
+    setTimeout(pollGoal, 0);
+    render();
+  }
+  function liveBody(L) {
+    const shown = L.lines.filter((t) => t.text).slice(-8);
+    const at = L.elapsed0 + (Date.now() - L.started) / 60000;
+    return [h('div', {class: 'kpis'}, miniStat('Status', L.status, L.speaking ? 'Hearing you…' : L.muted ? 'Your microphone is off' : ''),
+      h('div', {class: 'mini-stat'}, h('div', {class: 'stat-label'}, 'Time'), h('div', {class: 'stat-value', 'data-mock-clock': ''}, `${mmss(at)} of ${L.minutes}:00`), h('div', {class: 'small muted'}, L.section || '')),
+      miniStat('Spend so far', usd(L.cost), L.cap ? `stops at ${usd(L.cap)}` : '')),
+    h('div', {class: 'mock-captions', 'aria-live': 'polite'}, shown.length ? shown.map((t) => h('p', {class: `mock-line is-${t.who}`}, h('b', null, t.who === 'you' ? 'You' : 'Interviewer'), ' ', t.text))
+      : h('p', {class: 'small muted'}, 'The interviewer will start talking in a moment. Use headphones if you can, so it doesn’t hear itself.')),
+    h('div', {class: 'form-actions'},
+      h('button', {class: 'btn btn-small', type: 'button', disabled: L.ending, onclick: () => {
+        L.muted = !L.muted;
+        if (L.stream) L.stream.getAudioTracks().forEach((t) => { t.enabled = !L.muted; });
+        mockLive();
+      }}, L.muted ? 'Turn my microphone on' : 'Mute me'),
+      h('button', {class: 'btn btn-primary btn-small', type: 'button', disabled: L.ending, onclick: () => {
+        if (L.closing || window.confirm('End the interview now and get the report?')) mockEnd(L);
+      }}, L.closing ? 'Finish and get my report' : 'End the interview'))];
+  }
+  // -- the list and the report --
+  function mockTitle(m) { return `${m.minutes}-minute ${m.round || 'interview'}${m.interviewer ? ` with ${m.interviewer}` : ''}`; }
+  function mockReport(m) {
+    const r = m.report;
+    if (!r) return null;
+    const notes = {};
+    (m.notes || []).forEach((n) => { (notes[n.question_id] = notes[n.question_id] || []).push(n); });
+    return h('div', {class: 'iv-feedback'}, h('div', {class: 'iv-score-row'}, h('span', {class: `iv-score ${IV_SCORE(r.score)}`}, `${r.score}/5`), h('b', null, MOCK_SIGNAL[r.signal] || r.signal), ' ', r.verdict),
+      r.balance ? h('p', {class: 'small'}, h('b', null, 'How you came across: '), r.balance) : null,
+      r.strengths.length ? [h('h4', null, 'What worked'), bullets(r.strengths)] : null,
+      r.improve.length ? [h('h4', null, 'What to improve'), bullets(r.improve)] : null,
+      r.next_steps.length ? [h('h4', null, 'Practise next'), bullets(r.next_steps)] : null,
+      r.questions.length ? folded(`mock-q:${m.id}`, `Question by question (${r.questions.length})`, r.questions.map((q) => h('div', {class: 'iv-feedback'},
+        h('div', {class: 'iv-score-row'}, h('span', {class: `iv-score ${IV_SCORE(q.score)}`}, `${q.score}/5`), h('b', null, q.question)),
+        q.what_worked ? h('p', {class: 'small'}, h('b', null, 'Worked: '), q.what_worked) : null,
+        q.missing ? h('p', {class: 'small'}, h('b', null, 'Missing: '), q.missing) : null,
+        q.stronger_answer ? [h('h4', null, 'A stronger version, from your own experience'), markdown(q.stronger_answer)] : null,
+        q.practice_next ? h('p', {class: 'small muted'}, h('b', null, 'Practise: '), q.practice_next) : null))) : null,
+      (m.transcript || []).length ? folded(`mock-t:${m.id}`, 'Transcript', h('div', {class: 'mock-captions is-full'}, m.transcript.map((t) =>
+        h('p', {class: `mock-line is-${t.who}`}, h('b', null, t.who === 'you' ? 'You' : (m.interviewer || 'Interviewer')), ' ', t.text)))) : null,
+      m.plan ? folded(`mock-p:${m.id}`, `The plan behind it${m.adapted ? ` (re-planned ${m.adapted} time${m.adapted === 1 ? '' : 's'} during the call)` : ''}`,
+        [...(m.adaptations || []).map((a) => h('p', {class: 'small muted'}, `After part ${a.after_section}: ${a.reason}`)),
+          ...m.plan.sections.map((s) => h('div', null, h('h4', null, `${s.title} · ${s.minutes} min`), s.goal ? h('p', {class: 'small muted'}, s.goal) : null,
+            h('ul', {class: 'plain-list small'}, s.questions.map((q) => h('li', null, h('b', null, q.ask),
+              (notes[q.id] || []).length ? h('div', {class: 'muted'}, (notes[q.id] || []).map((n) => `Heard: ${n.branch} (${n.quality}/5). ${n.summary}`).join(' ')) : h('div', {class: 'muted'}, 'Not reached.'))))))]) : null);
+  }
+  function mockCard(g, m) {
+    const [label, tone] = MOCK_STATUS[m.status] || [m.status, ''];
+    const here = mockUI.live && mockUI.live.mid === m.id;
+    const v = mockUI.voice || {};
+    const ready = v.has_key && v.model;
+    const acts = [];
+    if (here) {
+      return card({title: L_TITLE(m), sub: 'Talk as you would in the real interview. The interviewer asks one question at a time and follows up on what you say.',
+        body: h('div', {'data-mock-live': ''}, liveBody(mockUI.live))});
+    }
+    if (m.status === 'ready') acts.push(h('button', {class: 'btn btn-primary btn-small', type: 'button', disabled: !ready || !!mockUI.live, onclick: () => mockStart(g, m)}, 'Start the interview'));
+    if (m.status === 'live') {
+      acts.push(h('button', {class: 'btn btn-primary btn-small', type: 'button', disabled: !ready || !!mockUI.live, onclick: () => mockStart(g, m)}, 'Reconnect'));
+      acts.push(h('button', {class: 'btn btn-small', type: 'button', disabled: busy(`mock-end:${m.id}`), onclick: () => goalAct(g, `mock/${m.id}/finish`, {}, `mock-end:${m.id}`)}, 'End it and get the report'));
+    }
+    if (m.status === 'failed' || m.status === 'stalled') acts.push(h('button', {class: 'btn btn-small', type: 'button', disabled: !canStudy() || busy(`mock-r:${m.id}`), onclick: () => goalAct(g, `mock/${m.id}/retry`, {}, `mock-r:${m.id}`)}, 'Try again'));
+    if (m.status !== 'planning' && m.status !== 'evaluating') acts.push(h('button', {class: 'btn btn-small', type: 'button', onclick: () => { if (window.confirm('Delete this mock interview?')) goalAct(g, `mock/${m.id}/delete`, {}, `mock-d:${m.id}`); }}, 'Delete'));
+    const working = m.status === 'planning' ? 'Claude is designing the interview and the follow-ups for each kind of answer. Usually 2 to 5 minutes.'
+      : m.status === 'evaluating' ? 'Claude is reading the transcript and writing your debrief. Usually 1 to 4 minutes.' : null;
+    return card({title: mockTitle(m), sub: [m.interviewer_title, m.created ? fmtDay(new Date(m.created)) : '', m.cost_usd ? `voice cost about ${usd(m.cost_usd)}` : '',
+      m.own_resume ? 'own resume' : '', m.own_description ? 'own job description' : ''].filter(Boolean).join(' · '),
+    actions: [h('span', {class: `tag ${tone}`}, label)],
+    body: [working ? h('div', {class: 'qwriting'}, h('span', {class: 'spinner', 'aria-hidden': 'true'}), working) : null,
+      m.error ? h('p', {class: 'small', style: {color: 'var(--critical-ink)'}}, m.error) : null,
+      m.status === 'live' ? h('p', {class: 'small muted'}, `The call stopped after ${m.answered} answer${m.answered === 1 ? '' : 's'}. Reconnect to carry on where it left off, or end it here.`) : null,
+      m.status === 'ready' && (m.outline || []).length ? h('p', {class: 'small muted'}, m.outline.map((s) => `${s.title} (${s.minutes} min)`).join(' → ')) : null,
+      m.status === 'ready' && !ready ? h('p', {class: 'small'}, 'Add your OpenAI key under Voice settings above to start.') : null,
+      mockReport(m), acts.length ? h('div', {class: 'form-actions'}, acts) : null]});
+  }
+  const L_TITLE = (m) => `${mockTitle(m)} · live`;
+  function ivMocks(g) {
+    const mocks = g.mocks || [];
+    return h('div', {class: 'stack'}, voiceCard(),
+      h('p', {class: 'small muted'}, 'What goes where: Claude plans and judges the interview on this computer. OpenAI hears your voice and receives the interview plan, which is written from your resume and the job; it doesn’t receive the resume itself, the job description or your notes.'),
+      mocks.map((m) => mockCard(g, m)), mockForm(g));
   }
 
   // --- lessons: click a term, read it in depth right here, hide it again ---------------------------

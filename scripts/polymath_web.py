@@ -749,7 +749,30 @@ def study_post(app, path: str, body: dict) -> dict:
 
 
 GOAL_ROUTE = engine.re.compile(r"^/api/goals/([a-f0-9]{16})/(message|retry|accept|archive|settings|milestone|"
-                               r"interview|practice|reveal)$")
+                               r"interview|practice|reveal|mock)$")
+MOCK_ROUTE = engine.re.compile(r"^/api/goals/([a-f0-9]{16})/mock/([a-f0-9]{12})/(connect|route|finish|retry|delete)$")
+
+
+def mock_post(app, path: str, body: dict) -> dict:
+    """A voice mock interview's actions. The OpenAI key is read on the server and never returned."""
+    if not app.goals:
+        raise NotFound(path)
+    mocks = app.goals.interviews.mocks
+    if path == "/api/voice":
+        return mocks.save_settings(body)
+    match = MOCK_ROUTE.match(path)
+    if not match:
+        raise NotFound(path)
+    gid, mid, action = match.groups()
+    if action == "connect":
+        return mocks.connect(gid, mid, body)
+    if action == "route":
+        return mocks.route(gid, mid, body)
+    if action == "finish":
+        return mocks.finish(gid, mid, body)
+    if action == "retry":
+        return mocks.retry(gid, mid)
+    return mocks.delete(gid, mid)
 
 
 def goals_post(app, path: str, body: dict) -> dict:
@@ -763,6 +786,8 @@ def goals_post(app, path: str, body: dict) -> dict:
         return goals.interviews.create(body)
     if path == "/api/goals/extract":
         return {"text": interview_mod.extract_text(str(body.get("name") or ""), interview_mod.decode_upload(body.get("data")))}
+    if MOCK_ROUTE.match(path):
+        return mock_post(app, path, body)
     match = GOAL_ROUTE.match(path)
     if not match:
         raise NotFound(path)
@@ -783,6 +808,8 @@ def goals_post(app, path: str, body: dict) -> dict:
         return goals.interviews.practice(gid, body.get("qid"), body.get("answer"), followup=body.get("followup") is True)
     if action == "reveal":
         return goals.interviews.reveal(gid, body.get("qid"))
+    if action == "mock":
+        return goals.interviews.mocks.create(gid, body)
     return goals.milestone(gid, body.get("milestone"), body.get("action"))
 
 
@@ -1403,6 +1430,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, self.app.bench.run_view(rid) if rid else self.app.bench.view())
         if path == "/api/goals":
             return self.send_json(200, {"goals": self.app.goals.list() if self.app.goals else []})
+        if path == "/api/voice":
+            if not self.app.goals:
+                raise NotFound(path)
+            return self.send_json(200, self.app.goals.interviews.mocks.settings())
         if path == "/api/goals/interview-defaults":
             return self.send_json(200, self.app.goals.interviews.defaults() if self.app.goals else {"resume": ""})
         if path.startswith("/api/goals/"):
@@ -1468,6 +1499,8 @@ class Handler(BaseHTTPRequestHandler):
             result = study_post(self.app, path, data)
         elif path.startswith("/api/goals"):
             result = goals_post(self.app, path, data)
+        elif path == "/api/voice":
+            result = mock_post(self.app, path, data)
         elif path.startswith("/api/models/"):
             result = models_post(self.app, path, data)
         elif path.startswith("/api/bench/"):
@@ -1834,6 +1867,16 @@ def build_server(store: engine.Store, host: str = DEFAULT_HOST, port: int = DEFA
     return server, sign_in, lines
 
 
+def _warm_up(study) -> None:
+    """Run the writer's (free) health check once at start-up; a slow first answer finishes in the background."""
+    try:
+        study.auth()
+        if (study.auth() or {}).get("code") == "starting":
+            study.recheck()  # forget "starting", so the page asks again rather than waiting out the 30 s retry
+    except Exception:
+        pass
+
+
 def serve(store: engine.Store, open_browser: bool = False, **options):
     """Serve the dashboard until Ctrl+C (options as for build_server)."""
     server, url, lines = build_server(store, **options)
@@ -1844,6 +1887,10 @@ def serve(store: engine.Store, open_browser: bool = False, **options):
         threading.Timer(0.3, webbrowser.open, args=(url,)).start()
     if server is None:
         return
+    if server.app.study:
+        # Ask the model once now, in the background: on macOS the first launch of Claude Code inside a background
+        # app can take most of a minute, and this way that wait is over before anyone starts studying.
+        threading.Thread(target=_warm_up, args=(server.app.study,), name="writer-warm-up", daemon=True).start()
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:

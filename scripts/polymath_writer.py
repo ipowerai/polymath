@@ -41,6 +41,12 @@ QTYPES = ("scenario", "mcq", "multi", "code", "tf")
 ERRORS = ("misconception", "confusion", "detail", "trap", "none")
 KEYS = "ABCDEF"
 TIMEOUT = 240  # seconds for one call
+# The sign-in check waits this long for an answer. A slower answer is a cold start, not a failure: on macOS the
+# first launch of `claude` inside a background (launchd) app took 26-38 s on 2026-12-11, against about 1 s in a
+# terminal, and every later launch in the same app about 1 s. Killing that first launch at the limit meant the
+# app never warmed up, so every check failed. The launch is now left to finish, up to COLD_START_LIMIT.
+AUTH_TIMEOUT = 20
+COLD_START_LIMIT = 150
 
 
 class WriterError(Exception):
@@ -215,6 +221,27 @@ INTERVIEW_FEEDBACK_SCHEMA = _obj({
     "score": {"type": "integer"}, "verdict": {"type": "string"}, "strengths": _TEXTS, "missing": _TEXTS, "conflicts": _TEXTS,
     "stronger_answer": {"type": "string"}, "follow_up": {"type": "string"},
 })
+_MOCK_BRANCH = _obj({"when": {"type": "string"}, "kind": {"type": "string", "enum": ["probe", "challenge", "clarify", "move_on"]},
+                     "say": {"type": "string"}})
+_MOCK_SECTION = _obj({"title": {"type": "string"}, "minutes": {"type": "integer"}, "goal": {"type": "string"},
+                      "questions": {"type": "array", "items": _obj({
+                          "ask": {"type": "string"}, "intent": {"type": "string"}, "listen_for": _TEXTS, "red_flags": _TEXTS,
+                          "branches": {"type": "array", "items": _MOCK_BRANCH}})}})
+MOCK_PLAN_SCHEMA = _obj({
+    "interviewer": _obj({"name": {"type": "string"}, "title": {"type": "string"}, "style": {"type": "string"},
+                         "opening": {"type": "string"}}),
+    "sections": {"type": "array", "items": _MOCK_SECTION}, "closing": {"type": "string"}, "company_facts": _TEXTS,
+})
+MOCK_ADAPT_SCHEMA = _obj({"reason": {"type": "string"}, "sections": {"type": "array", "items": _MOCK_SECTION}})
+MOCK_REPORT_SCHEMA = _obj({
+    "score": {"type": "integer"}, "verdict": {"type": "string"},
+    "signal": {"type": "string", "enum": ["strong_no", "no", "mixed", "yes", "strong_yes"]}, "balance": {"type": "string"},
+    "strengths": _TEXTS, "improve": _TEXTS,
+    "questions": {"type": "array", "items": _obj({"question": {"type": "string"}, "score": {"type": "integer"},
+                                                  "what_worked": {"type": "string"}, "missing": {"type": "string"},
+                                                  "stronger_answer": {"type": "string"}, "practice_next": {"type": "string"}})},
+    "next_steps": _TEXTS,
+})
 LESSON_SCHEMA = _obj({
     "title": {"type": "string"}, "summary": {"type": "string"},
     "sections": {"type": "array", "items": _obj({"heading": {"type": "string"}, "body": {"type": "string"}})},
@@ -306,6 +333,21 @@ def _init_problem(init: dict, web: bool = False):
     return None
 
 
+def _finish_cold_start(proc) -> None:
+    """Let a slow first launch of `claude auth status` finish in the background, so the next check finds it
+    warm; stop it only if it is still running after COLD_START_LIMIT."""
+    try:
+        proc.communicate(timeout=COLD_START_LIMIT)
+    except subprocess.TimeoutExpired:
+        _signal(proc, KILL)
+        try:
+            proc.communicate(timeout=5)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
 class ClaudeCLI(Backend):
     """`claude -p` with every tool and MCP server off, no settings or project context, and a JSON schema."""
 
@@ -346,9 +388,20 @@ class ClaudeCLI(Backend):
         """Whether the CLI is signed in with a Claude subscription (the only login study accepts,
         since anything else bills per token). Costs nothing."""
         try:
-            out = subprocess.run([self.binary, "auth", "status", "--json"], capture_output=True, text=True,
-                                 timeout=20, env=child_env(), cwd=_neutral_dir())
-            data = json.loads(out.stdout or "{}")
+            proc = subprocess.Popen([self.binary, "auth", "status", "--json"], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    env=child_env(), cwd=_neutral_dir())
+        except Exception as exc:
+            return {"ok": False, "code": "writer_missing", "problem": f"Couldn't run Claude Code ({type(exc).__name__})."}
+        try:
+            stdout, _ = proc.communicate(timeout=AUTH_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            threading.Thread(target=_finish_cold_start, args=(proc,), name="claude-cold-start", daemon=True).start()
+            return {"ok": False, "code": "starting",
+                    "problem": "Claude Code is still starting. Its first launch in the background app can take up "
+                               "to a minute. Try again in a minute."}
+        try:
+            data = json.loads(stdout or "{}")
         except Exception as exc:
             return {"ok": False, "code": "writer_missing", "problem": f"Couldn't run Claude Code ({type(exc).__name__})."}
         if not isinstance(data, dict) or not data.get("loggedIn"):
@@ -651,6 +704,12 @@ class FakeWriter(Backend):
             return _fake_prep(_fake_data(prompt))
         if schema is INTERVIEW_FEEDBACK_SCHEMA:
             return _fake_feedback(_fake_data(prompt))
+        if schema is MOCK_PLAN_SCHEMA:
+            return _fake_mock_plan(_fake_data(prompt))
+        if schema is MOCK_ADAPT_SCHEMA:
+            return _fake_mock_adapt(_fake_data(prompt))
+        if schema is MOCK_REPORT_SCHEMA:
+            return _fake_mock_report(_fake_data(prompt))
         if "reply" in (schema.get("properties") or {}):
             return {"reply": "This is the built-in practice coach, so it can't read your numbers the way Claude "
                              "does. Start the dashboard with Claude Code installed for real coaching.\n\nA good "
@@ -782,6 +841,38 @@ def _fake_feedback(data: dict) -> dict:
     return {"score": 4 if long_enough else 2, "verdict": "A practice verdict (no AI).", "strengths": ["You answered the question."],
             "missing": ["A measurable result."], "conflicts": [], "stronger_answer": "I led the work and [add your real number] improved.",
             "follow_up": "What would you do differently?"}
+
+
+def _fake_mock_section(n: int, minutes: int, tag: str = "") -> dict:
+    return {"title": f"{tag}Part {n}", "minutes": minutes, "goal": f"Test area {n}.",
+            "questions": [{"ask": f"{tag}Question {n}.{k}: walk me through your work on area {n}.", "intent": f"Area {n} depth.",
+                           "listen_for": ["Your own role", "A result"], "red_flags": ["Vague answers"],
+                           "branches": [{"when": "Strong and specific", "kind": "challenge", "say": f"What would break first in area {n}?"},
+                                        {"when": "Vague", "kind": "probe", "say": "What exactly did you do yourself?"},
+                                        {"when": "Complete", "kind": "move_on", "say": ""}]} for k in (1, 2)]}
+
+
+def _fake_mock_plan(data: dict) -> dict:
+    minutes = int(data.get("minutes") or 30)
+    return {"interviewer": {"name": data.get("interviewer_name") or "Alex", "title": "Hiring manager", "style": "Direct and friendly.",
+                            "opening": "Thanks for joining. I'd like to start with your background."},
+            "sections": [_fake_mock_section(n, max(1, minutes // 3)) for n in (1, 2, 3)],
+            "closing": "That's all my questions. What would you like to ask me?", "company_facts": ["A practice company (no AI)."]}
+
+
+def _fake_mock_adapt(data: dict) -> dict:
+    left = data.get("remaining_sections") or []
+    return {"reason": "Practice re-plan (no AI).",
+            "sections": [_fake_mock_section(n + 1, int(s.get("minutes") or 5), "Adapted ") for n, s in enumerate(left)]}
+
+
+def _fake_mock_report(data: dict) -> dict:
+    said = [t for t in data.get("transcript") or [] if t.get("who") == "you"]
+    return {"score": 4 if said else 1, "verdict": "A practice report (no AI).", "signal": "mixed" if said else "no",
+            "balance": "Balanced between technical and business.", "strengths": ["You answered."], "improve": ["Add numbers."],
+            "questions": [{"question": "Question 1.1", "score": 3, "what_worked": "Clear.", "missing": "A result.",
+                           "stronger_answer": "I led it and [add your real number] improved.", "practice_next": "Quantify the result."}],
+            "next_steps": ["Practise area 2."]}
 
 
 def _fake_lesson(data: dict) -> dict:

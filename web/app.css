@@ -776,3 +776,12 @@ section.card > .learn-row:first-child { margin-top: 0; }
 .setup-choice > div { min-width: 0; overflow-wrap: anywhere; }
 .setup-choice input { margin-top: 3px; flex: none; }
 .setup-choice:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+
+/* mock interviews by voice */
+.iv-field .check { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.mock-captions { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; max-height: 320px; overflow-y: auto; }
+.mock-captions.is-full { max-height: 480px; }
+.mock-line { margin: 0; padding: 8px 12px; border-radius: 10px; max-width: 85%; line-height: 1.45; }
+.mock-line b { margin-right: 4px; }
+.mock-line.is-interviewer { align-self: flex-start; background: var(--surface-2); }
+.mock-line.is-you { align-self: flex-end; background: var(--accent-track); }

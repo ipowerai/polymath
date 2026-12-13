@@ -379,6 +379,8 @@ def present(goal: dict, today: date) -> dict:
                 q.pop(hidden, None)
         if q["status"] != "ready" and (nxt is None or (nxt["status"] == "practiced" and q["status"] == "new" and WEIGHT[q["likelihood"]] >= WEIGHT[nxt["likelihood"]])):
             nxt = q
+    import polymath_mock    # it builds on this module
+    v["mocks"] = [polymath_mock.present_mock(m) for m in goal.get("mocks") or []]
     v.update(progress=round(earned / whole, 4) if whole else 0.0, done_count=ready, total=len(questions), schedule=None,
              next={"id": nxt["id"], "title": nxt["question"]} if nxt else None)
     return v
@@ -389,6 +391,8 @@ class Interviews:
 
     def __init__(self, goals):
         self.goals = goals
+        import polymath_mock    # it builds on this module
+        self.mocks = polymath_mock.Mocks(goals)
 
     def _get(self, gid) -> dict:
         goal = self.goals._get(gid)

@@ -25,7 +25,9 @@ across weeks and across goals.
   prerequisites, asks what you already have, finds your gaps and builds a dated roadmap.
 - **Click a term, read it in depth.** After you answer, key terms open a sourced lesson inline.
 - **Interview prep.** Add a job, your resume and who you're meeting. It researches the company and the
-  interviewers' public work, finds your gaps, predicts the questions and coaches your answers.
+  interviewers' public work, finds your gaps, predicts the questions and coaches your answers. Then
+  rehearse it out loud: Claude plans a full mock interview, an AI interviewer runs it by voice on your
+  OpenAI key, following up on what you actually say, and Claude writes the debrief.
 - **Honest time.** Only time you are actually using the app counts.
 - **A live dashboard** that shows whether you are trending toward your exam or away from
   it: this week against last, where your pace leads by the exam date, right answers over
